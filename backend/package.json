@@ -9,6 +9,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "test": "tsx --test test/**/*.test.ts",
+    "seed:chat": "tsx scripts/seed-chat-dev.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev"
   },
@@ -52,6 +53,7 @@
     "nodemailer": "^10.3.1",
     "nodemon": "^3.1.14",
     "npm": "^11.20.0",
+    "socket.io-client": "^4.8.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

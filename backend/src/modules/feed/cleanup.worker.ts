@@ -2,7 +2,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import Post, { IPost } from './models/Post.js';
-import { cleanupPostResources } from './feed.service.js';
+import { cleanupPostResources } from './cleanup.service.js';
 
 type PostDocument = mongoose.Document<unknown, object, IPost> &
   IPost & { _id: mongoose.Types.ObjectId };

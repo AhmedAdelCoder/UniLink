@@ -1,6 +1,9 @@
-import mongoose, { Schema } from 'mongoose';
+import mongoose, { Schema, Types } from 'mongoose';
+import type { ReactionCounts } from '../reaction.constants.js';
+import { reactionCountsSchema } from './reaction-counts.schema.js';
 
 export type CleanupStatus = 'pending' | 'cleaning' | 'failed';
+export type PostType = 'post' | 'job';
 
 export interface ICleanupState {
   status: CleanupStatus;
@@ -17,9 +20,16 @@ export interface IPost {
   author_id: string;
   content: string;
   image_url: string | null;
+  image_urls: string[];
   skills_tags: string[];
   like_count: number;
+  reaction_counts: ReactionCounts;
   comment_count: number;
+  share_count: number;
+  shared_post_id: Types.ObjectId | null;
+  type: PostType;
+  job_id: string | null;
+  edited_at: Date | null;
   deleted_at: Date | null;
   cleanup_state?: ICleanupState | null;
   created_at: Date;
@@ -47,11 +57,34 @@ const cleanupStateSchema = new Schema<ICleanupState>(
 const postSchema = new Schema<IPost>(
   {
     author_id: { type: String, required: true },
-    content: { type: String, required: true, maxlength: 3000 },
-    image_url: { type: String, default: null },
+    // A plain repost (no thoughts) has no text, so content is only
+    // required when the post is not a repost.
+    content: {
+      type: String,
+      default: '',
+      maxlength: 3000,
+      required: function (this: IPost) {
+        return !this.shared_post_id;
+      },
+    },
+    image_url: { type: String, default: null }, // kept = first of image_urls
+    image_urls: { type: [String], default: [] },
     skills_tags: [{ type: String }],
-    like_count: { type: Number, default: 0, min: 0 },
+    like_count: { type: Number, default: 0, min: 0 }, // total of all reactions
+    reaction_counts: {
+      type: reactionCountsSchema,
+      default: () => ({}),
+    },
     comment_count: { type: Number, default: 0, min: 0 },
+    share_count: { type: Number, default: 0, min: 0 },
+    shared_post_id: {
+      type: Schema.Types.ObjectId,
+      ref: 'Post',
+      default: null,
+    },
+    type: { type: String, enum: ['post', 'job'], default: 'post' },
+    job_id: { type: String, default: null },
+    edited_at: { type: Date, default: null },
     deleted_at: { type: Date, default: null },
     cleanup_state: {
       type: cleanupStateSchema,

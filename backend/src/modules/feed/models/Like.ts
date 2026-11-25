@@ -1,9 +1,15 @@
 import mongoose, { Schema, Types } from 'mongoose';
+import {
+  REACTION_TYPES,
+  DEFAULT_REACTION,
+  type ReactionType,
+} from  '../reaction.constants.js'; 
 
 export interface ILike {
   user_id: string; // app-level ref -> PostgreSQL users.id
   post_id: Types.ObjectId | null;
   comment_id: Types.ObjectId | null;
+  type: ReactionType;
   created_at: Date;
 }
 
@@ -22,6 +28,12 @@ const likeSchema = new Schema<ILike>(
       type: Schema.Types.ObjectId,
       ref: 'Comment',
       default: null,
+    },
+    type: {
+      type: String,
+      enum: REACTION_TYPES,
+      default: DEFAULT_REACTION,
+      required: true,
     },
   },
   {
@@ -44,7 +56,7 @@ likeSchema.pre('validate', function () {
   }
 });
 
-// One like per user per post
+// One reaction per user per post
 likeSchema.index(
   { user_id: 1, post_id: 1 },
   {
@@ -55,7 +67,7 @@ likeSchema.index(
   }
 );
 
-// One like per user per comment
+// One reaction per user per comment
 likeSchema.index(
   { user_id: 1, comment_id: 1 },
   {
@@ -66,9 +78,10 @@ likeSchema.index(
   }
 );
 
-// Direct indexes on post_id and comment_id for efficient cleanup
+// Who-reacted list (all types), newest first.
+// Also serves post cleanup (post_id is the first key).
 likeSchema.index(
-  { post_id: 1 },
+  { post_id: 1, created_at: -1, _id: -1 },
   {
     partialFilterExpression: {
       post_id: { $type: 'objectId' },
@@ -76,6 +89,17 @@ likeSchema.index(
   }
 );
 
+// Who-reacted list filtered by type
+likeSchema.index(
+  { post_id: 1, type: 1, created_at: -1, _id: -1 },
+  {
+    partialFilterExpression: {
+      post_id: { $type: 'objectId' },
+    },
+  }
+);
+
+// Comment cleanup
 likeSchema.index(
   { comment_id: 1 },
   {

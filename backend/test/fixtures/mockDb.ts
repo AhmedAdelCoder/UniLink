@@ -9,6 +9,7 @@ export interface MockPostDoc {
   author_id: string;
   content: string;
   image_url: string | null;
+  image_urls?: string[];
   skills_tags: string[];
   like_count: number;
   comment_count: number;
@@ -16,6 +17,7 @@ export interface MockPostDoc {
   cleanup_state?: ICleanupState | null;
   created_at: Date;
   updated_at: Date;
+  edited_at?: Date | null;
 }
 
 export interface MockCommentDoc {
@@ -23,8 +25,14 @@ export interface MockCommentDoc {
   post_id: Types.ObjectId;
   author_id: string;
   parent_comment_id: Types.ObjectId | null;
+  reply_to_comment_id?: Types.ObjectId | null;
+  reply_to_user_id?: string | null;
   content: string;
   like_count: number;
+  reaction_counts?: Record<string, number>;
+  reply_count?: number;
+  is_deleted?: boolean;
+  edited_at?: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -34,6 +42,7 @@ export interface MockLikeDoc {
   user_id: string;
   post_id: Types.ObjectId | null;
   comment_id: Types.ObjectId | null;
+  type?: string;
   created_at: Date;
 }
 
@@ -107,6 +116,7 @@ export class MockDatabaseFixture {
 
     this.originalLikeMethods = {
       find: Like.find,
+      findOne: Like.findOne,
       create: Like.create,
       findOneAndDelete: Like.findOneAndDelete,
       deleteMany: Like.deleteMany,
@@ -256,6 +266,7 @@ export class MockDatabaseFixture {
         author_id: String(doc.author_id),
         content: String(doc.content),
         image_url: (doc.image_url as string | null) ?? null,
+        image_urls: (doc.image_urls as string[]) ?? [],
         skills_tags: (doc.skills_tags as string[]) ?? [],
         like_count: Number(doc.like_count) || 0,
         comment_count: Number(doc.comment_count) || 0,
@@ -263,6 +274,7 @@ export class MockDatabaseFixture {
         cleanup_state: (doc.cleanup_state as ICleanupState | null) ?? null,
         created_at: now,
         updated_at: now,
+        edited_at: (doc.edited_at as Date | null) ?? null,
       };
       self.posts.set(String(id), newPost);
       const createdPost = self.cloneDoc(newPost);
@@ -344,6 +356,24 @@ export class MockDatabaseFixture {
       return chain;
     };
 
+    (Like as unknown as { findOne: unknown }).findOne = (filter: Record<string, unknown>) => {
+      self.checkFault('Like.findOne');
+      const chain = withThenable(
+        {
+          select() { return chain; },
+          lean() { return chain; },
+        },
+        () => {
+          self.checkFault('Like.findOne');
+          const result = Array.from(self.likes.values()).find((like) =>
+            self.matchesLikeFilter(like, filter)
+          );
+          return result ? self.cloneDoc(result) : null;
+        }
+      );
+      return chain;
+    };
+
     (Like as unknown as { create: unknown }).create = async (
       input: Record<string, unknown> | Array<Record<string, unknown>>
     ) => {
@@ -377,6 +407,7 @@ export class MockDatabaseFixture {
           user_id: userId,
           post_id: postId ? new Types.ObjectId(postId) : null,
           comment_id: commentId ? new Types.ObjectId(commentId) : null,
+          type: String(d.type ?? 'like'),
           created_at: new Date(),
         };
         self.likes.set(String(id), likeDoc);
@@ -514,8 +545,14 @@ export class MockDatabaseFixture {
           post_id: new Types.ObjectId(String(d.post_id)),
           author_id: String(d.author_id),
           parent_comment_id: d.parent_comment_id ? new Types.ObjectId(String(d.parent_comment_id)) : null,
+          reply_to_comment_id: d.reply_to_comment_id ? new Types.ObjectId(String(d.reply_to_comment_id)) : null,
+          reply_to_user_id: (d.reply_to_user_id as string | null) ?? null,
           content: String(d.content),
           like_count: Number(d.like_count) || 0,
+          reaction_counts: {},
+          reply_count: 0,
+          is_deleted: false,
+          edited_at: null,
           created_at: now,
           updated_at: now,
         };
@@ -751,6 +788,13 @@ export class MockDatabaseFixture {
     if ('parent_comment_id' in filter) {
       if (filter.parent_comment_id === null) {
         if (comment.parent_comment_id !== null) return false;
+      } else if (
+        typeof filter.parent_comment_id === 'object' &&
+        filter.parent_comment_id !== null &&
+        '$in' in filter.parent_comment_id
+      ) {
+        const ids = (filter.parent_comment_id as { $in: unknown[] }).$in.map(String);
+        if (!comment.parent_comment_id || !ids.includes(String(comment.parent_comment_id))) return false;
       } else if (String(comment.parent_comment_id) !== String(filter.parent_comment_id)) {
         return false;
       }
@@ -796,7 +840,9 @@ export class MockDatabaseFixture {
       if ('deleted_at' in set) post.deleted_at = set.deleted_at as Date;
       if ('content' in set) post.content = String(set.content);
       if ('image_url' in set) post.image_url = set.image_url as string | null;
+      if ('image_urls' in set) post.image_urls = set.image_urls as string[];
       if ('skills_tags' in set) post.skills_tags = set.skills_tags as string[];
+      if ('edited_at' in set) post.edited_at = set.edited_at as Date | null;
       if ('cleanup_state' in set) post.cleanup_state = set.cleanup_state as ICleanupState;
 
       // Nested cleanup_state dot notation (generic: any cleanup_state.<field>)

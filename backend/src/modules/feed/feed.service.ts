@@ -21,7 +21,7 @@ import {
   getActiveWorkerConfig,
   generateWorkerId,
 } from "./cleanup.worker.js";
-import { toPostDto } from "./mappers/feed.mapper.js";
+import { toPostDto,toCommentDto } from "./mappers/feed.mapper.js";
 import type { ReactionType } from "./reaction.constants.js";
 
 const encodeCursor = (post: {
@@ -208,6 +208,16 @@ export const updatePost = async (
     throw new AppError("You are not allowed to update this post", 403);
   }
 
+  const setFields: Record<string, unknown> = {
+    ...input,
+    edited_at: new Date(),
+  };
+  if (input.image_url !== undefined) {
+    setFields.image_urls = typeof input.image_url === "string"
+      ? [input.image_url]
+      : [];
+  }
+
   const updatedPost = await Post.findOneAndUpdate(
     {
       _id: postId,
@@ -215,7 +225,7 @@ export const updatePost = async (
       deleted_at: null,
     },
     {
-      $set: input,
+      $set: setFields,
     },
     {
       returnDocument: "after",
@@ -227,17 +237,22 @@ export const updatePost = async (
     throw new AppError("Post not found", 404);
   }
 
-  return {
-    id: updatedPost._id,
-    author_id: updatedPost.author_id,
-    content: updatedPost.content,
-    image_url: updatedPost.image_url,
-    skills_tags: updatedPost.skills_tags,
-    like_count: updatedPost.like_count,
-    comment_count: updatedPost.comment_count,
-    created_at: updatedPost.created_at,
-    updated_at: updatedPost.updated_at,
-  };
+  const [author, like] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: updatedPost.author_id },
+      select: { id: true, fullName: true, photoUrl: true },
+    }),
+    Like.findOne({ user_id: userId, post_id: postId })
+      .select("type")
+      .lean(),
+  ]);
+
+  return toPostDto(updatedPost, {
+    author: author
+      ? { id: author.id, fullName: author.fullName, photoUrl: author.photoUrl }
+      : null,
+    myReaction: like ? (like.type ?? "like") as ReactionType : null,
+  });
 };
 
 //todo========> Like Post 
@@ -817,7 +832,12 @@ export const getComments = async (
   const allCommentIds = allComments.map((comment) => comment._id);
 
   const authorIds = [
-    ...new Set(allComments.map((comment) => comment.author_id)),
+    ...new Set([
+      ...allComments.map((comment) => comment.author_id),
+      ...allComments
+        .map((comment) => comment.reply_to_user_id)
+        .filter((id): id is string => id != null),
+    ]),
   ];
 
   const [authors, likedComments] = await Promise.all([
@@ -831,7 +851,7 @@ export const getComments = async (
           user_id: viewerId,
           comment_id: { $in: allCommentIds },
         })
-          .select("comment_id")
+          .select("comment_id type")
           .lean()
       : Promise.resolve([]),
   ]);
@@ -842,28 +862,35 @@ export const getComments = async (
     photoUrl: author.photoUrl,
   }]));
 
-  const likedCommentIds = new Set(
-    likedComments.map((like) => String(like.comment_id))
+  const reactionMap = new Map<string, ReactionType>(
+    likedComments.map((like) => [
+      String(like.comment_id),
+      (like.type ?? "like") as ReactionType,
+    ])
   );
 
-  const toItem = (comment: (typeof allComments)[number]) => ({
-    id: comment._id,
-    post_id: comment.post_id,
-    author: authorMap.get(comment.author_id) ?? null,
-    parent_comment_id: comment.parent_comment_id,
-    content: comment.content,
-    like_count: comment.like_count,
-    liked_by_me: likedCommentIds.has(String(comment._id)),
-    created_at: comment.created_at,
-  });
+  const toItem = (comment: (typeof allComments)[number], replyCount: number) =>
+    toCommentDto(
+      { ...comment, reply_count: replyCount },
+      {
+        author: authorMap.get(comment.author_id) ?? null,
+        myReaction: reactionMap.get(String(comment._id)) ?? null,
+        replyToUserName: comment.reply_to_user_id
+          ? authorMap.get(comment.reply_to_user_id)?.fullName ?? null
+          : null,
+      }
+    );
 
   const lastTopLevel = topLevelComments[topLevelComments.length - 1];
 
   return {
-    items: topLevelComments.map((comment) => ({
-      ...toItem(comment),
-      replies: (repliesByParent.get(String(comment._id)) ?? []).map(toItem),
-    })),
+    items: topLevelComments.map((comment) => {
+      const childReplies = repliesByParent.get(String(comment._id)) ?? [];
+      return {
+        ...toItem(comment, childReplies.length),
+        replies: childReplies.map((reply) => toItem(reply, 0)),
+      };
+    }),
 
     next_cursor:
       hasMore && lastTopLevel ? encodeCursor(lastTopLevel) : null,

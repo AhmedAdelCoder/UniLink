@@ -21,6 +21,8 @@ import {
   getActiveWorkerConfig,
   generateWorkerId,
 } from "./cleanup.worker.js";
+import { toPostDto } from "./mappers/feed.mapper.js";
+import type { ReactionType } from "./reaction.constants.js";
 
 const encodeCursor = (post: {
   created_at: Date;
@@ -121,7 +123,7 @@ export const getFeed = async (
         $in: postIds,
       },
     })
-      .select("post_id")
+      .select("post_id type")
       .lean(),
   ]);
 
@@ -133,24 +135,22 @@ export const getFeed = async (
     }])
   );
 
-  const likedSet = new Set(
-    myLikes.map((like) => String(like.post_id))
+  const reactionMap = new Map<string, ReactionType>(
+    myLikes.map((like) => [
+      String(like.post_id),
+      (like.type ?? "like") as ReactionType,
+    ])
   );
 
   const lastPost = posts[posts.length - 1];
 
   return {
-    items: posts.map((post) => ({
-      id: post._id,
-      content: post.content,
-      image_url: post.image_url,
-      skills_tags: post.skills_tags,
-      like_count: post.like_count,
-      comment_count: post.comment_count,
-      created_at: post.created_at,
-      liked_by_me: likedSet.has(String(post._id)),
-      author: authorMap.get(post.author_id) ?? null,
-    })),
+    items: posts.map((post) =>
+      toPostDto(post, {
+        author: authorMap.get(post.author_id) ?? null,
+        myReaction: reactionMap.get(String(post._id)) ?? null,
+      })
+    ),
 
     next_cursor:
       hasMore && lastPost
@@ -179,23 +179,17 @@ export const createPost = async (
     author_id: authorId,
     content: input.content,
     image_url: input.image_url ?? null,
+    image_urls: input.image_url ? [input.image_url] : [],
     skills_tags: input.skills_tags,
     like_count: 0,
     comment_count: 0,
     deleted_at: null,
   });
 
-  return {
-    id: post._id,
-    content: post.content,
-    image_url: post.image_url,
-    skills_tags: post.skills_tags,
-    like_count: post.like_count,
-    comment_count: post.comment_count,
-    created_at: post.created_at,
-    liked_by_me: false,
+  return toPostDto(post.toObject(), {
     author: { id: author.id, fullName: author.fullName, photoUrl: author.photoUrl },
-  };
+    myReaction: null,
+  });
 };
 
 //todo========> Update Post
@@ -512,7 +506,7 @@ export const deletePost = async (
   }
 
   return {
-    id: markedPost._id,
+    id: String(markedPost._id),
     deleted: true,
   };
 };

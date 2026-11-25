@@ -265,7 +265,11 @@ export class MockDatabaseFixture {
         updated_at: now,
       };
       self.posts.set(String(id), newPost);
-      return self.cloneDoc(newPost);
+      const createdPost = self.cloneDoc(newPost);
+      return {
+        ...createdPost,
+        toObject: () => self.cloneDoc(createdPost),
+      };
     };
 
     (Post as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (

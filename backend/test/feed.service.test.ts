@@ -65,7 +65,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
   // ==========================================
   describe('Post Like / Unlike Consistency', () => {
     it('should successfully like a post and increment like_count by 1', async () => {
-      const post = await createPost(authorId, { content: 'Hello World' });
+      const post = await createPost(authorId, { content: 'Hello World', skills_tags: [] });
       assert.equal(post.like_count, 0);
 
       const result = await likePost(user1, String(post.id));
@@ -84,7 +84,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should prevent duplicate likes from incrementing counter twice (409 Conflict)', async () => {
-      const post = await createPost(authorId, { content: 'Post for duplicate like' });
+      const post = await createPost(authorId, { content: 'Post for duplicate like', skills_tags: [] });
       await likePost(user1, String(post.id));
 
       // Attempt second like by the same user
@@ -111,7 +111,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should successfully unlike a post and decrement like_count', async () => {
-      const post = await createPost(authorId, { content: 'Post to unlike' });
+      const post = await createPost(authorId, { content: 'Post to unlike', skills_tags: [] });
       await likePost(user1, String(post.id));
 
       const unlikeResult = await unlikePost(user1, String(post.id));
@@ -129,7 +129,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should prevent repeated unlike from decrementing counter below 0 (404 Not Found)', async () => {
-      const post = await createPost(authorId, { content: 'Post double unlike' });
+      const post = await createPost(authorId, { content: 'Post double unlike', skills_tags: [] });
       await likePost(user1, String(post.id));
       await unlikePost(user1, String(post.id));
 
@@ -151,7 +151,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should handle concurrent like requests safely (exactly one succeeds)', async () => {
-      const post = await createPost(authorId, { content: 'Concurrent likes test' });
+      const post = await createPost(authorId, { content: 'Concurrent likes test', skills_tags: [] });
 
       // Run 5 simultaneous like requests from the same user
       const results = await Promise.allSettled([
@@ -179,7 +179,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should handle concurrent unlike requests safely', async () => {
-      const post = await createPost(authorId, { content: 'Concurrent unlike test' });
+      const post = await createPost(authorId, { content: 'Concurrent unlike test', skills_tags: [] });
       await likePost(user1, String(post.id));
 
       // Run 3 simultaneous unlike requests
@@ -205,7 +205,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
   // ==========================================
   describe('Comment Like / Unlike Consistency', () => {
     it('should successfully like and unlike a comment maintaining counter invariants', async () => {
-      const post = await createPost(authorId, { content: 'Post with comment' });
+      const post = await createPost(authorId, { content: 'Post with comment', skills_tags: [] });
       const comment = await createComment(user1, String(post.id), {
         content: 'Nice post!',
       });
@@ -259,7 +259,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
   // ==========================================
   describe('Comment Creation Consistency', () => {
     it('should create comment and increment post comment_count', async () => {
-      const post = await createPost(authorId, { content: 'Post for comments' });
+      const post = await createPost(authorId, { content: 'Post for comments', skills_tags: [] });
       assert.equal(post.comment_count, 0);
 
       const comment = await createComment(user1, String(post.id), {
@@ -278,7 +278,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should handle concurrent comment creation safely and accurately', async () => {
-      const post = await createPost(authorId, { content: 'Concurrent comments post' });
+      const post = await createPost(authorId, { content: 'Concurrent comments post', skills_tags: [] });
 
       // Run 5 simultaneous comments from various users
       await Promise.all([
@@ -299,8 +299,8 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should validate parent comments belong to the same post', async () => {
-      const postA = await createPost(authorId, { content: 'Post A' });
-      const postB = await createPost(authorId, { content: 'Post B' });
+      const postA = await createPost(authorId, { content: 'Post A', skills_tags: [] });
+      const postB = await createPost(authorId, { content: 'Post B', skills_tags: [] });
 
       // Comment on Post A
       const commentA = await createComment(user1, String(postA.id), {
@@ -327,7 +327,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should preserve one-level reply restriction', async () => {
-      const post = await createPost(authorId, { content: 'One-level reply test' });
+      const post = await createPost(authorId, { content: 'One-level reply test', skills_tags: [] });
       const rootComment = await createComment(user1, String(post.id), {
         content: 'Root level comment',
       });
@@ -359,7 +359,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should reject comment creation on a deleted post', async () => {
-      const post = await createPost(authorId, { content: 'Post to be deleted' });
+      const post = await createPost(authorId, { content: 'Post to be deleted', skills_tags: [] });
       await deletePost(authorId, String(post.id));
 
       await assert.rejects(
@@ -382,7 +382,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
   // ==========================================
   describe('Database Failure & Invariant Rollback', () => {
     it('should compensate like creation if post counter update fails', async () => {
-      const post = await createPost(authorId, { content: 'Fault injection post' });
+      const post = await createPost(authorId, { content: 'Fault injection post', skills_tags: [] });
 
       // Inject failure on Post.findOneAndUpdate (simulates crash / network timeout)
       db.setFault('Post.findOneAndUpdate', new Error('Simulated DB network outage'));
@@ -407,7 +407,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should compensate comment creation if post counter increment fails', async () => {
-      const post = await createPost(authorId, { content: 'Fault comment test' });
+      const post = await createPost(authorId, { content: 'Fault comment test', skills_tags: [] });
 
       // Inject fault on Post update during comment creation
       db.setFault('Post.findOneAndUpdate', new Error('Simulated write failure on post counter'));
@@ -437,7 +437,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
   // ==========================================
   describe('Post Deletion Reliability & Staged Cleanup', () => {
     it('should delete a post with no comments and clean up post likes', async () => {
-      const post = await createPost(authorId, { content: 'Zero comments post' });
+      const post = await createPost(authorId, { content: 'Zero comments post', skills_tags: [] });
       await likePost(user1, String(post.id));
       await likePost(user2, String(post.id));
 
@@ -457,7 +457,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should delete a post with many comments in bounded batches without unbounded memory', async () => {
-      const post = await createPost(authorId, { content: 'Popular post with many comments' });
+      const post = await createPost(authorId, { content: 'Popular post with many comments', skills_tags: [] });
 
       // Create 25 comments and like some comments
       const createdCommentIds: string[] = [];
@@ -495,7 +495,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should handle cleanup failure gracefully and allow retryable recovery', async () => {
-      const post = await createPost(authorId, { content: 'Post with failing cleanup' });
+      const post = await createPost(authorId, { content: 'Post with failing cleanup', skills_tags: [] });
       await createComment(user1, String(post.id), { content: 'Comment 1' });
       await createComment(user2, String(post.id), { content: 'Comment 2' });
 
@@ -530,7 +530,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
     });
 
     it('should disallow unauthorized post deletion (403 Forbidden)', async () => {
-      const post = await createPost(authorId, { content: 'Protected post' });
+      const post = await createPost(authorId, { content: 'Protected post', skills_tags: [] });
 
       await assert.rejects(
         async () => {
@@ -553,7 +553,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
   describe('Full Mutation Sequence Counter Consistency Invariant', () => {
     it('should maintain exact equality between counters and persisted documents throughout lifecycle', async () => {
       // 1. Create post
-      const post = await createPost(authorId, { content: 'Lifecycle test post' });
+      const post = await createPost(authorId, { content: 'Lifecycle test post', skills_tags: [] });
       assertPostCounters(String(post.id), 0, 0);
 
       // 2. User 1 likes post

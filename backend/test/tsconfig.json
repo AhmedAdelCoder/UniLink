@@ -1,0 +1,18 @@
+﻿{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "noEmit": true
+  },
+  "include": [
+    "./feed.*.test.ts",
+    "./fixtures/mockDb.ts",
+    "../src/**/*.ts",
+    "../scripts/migrate-feed-v2.ts"
+  ],
+  "exclude": [
+    "../node_modules",
+    "../dist",
+    "../dist-scripts"
+  ]
+}

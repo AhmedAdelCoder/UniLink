@@ -381,6 +381,7 @@ export const unlikePost = async (
 };
 
 export { cleanupPostResources } from "./cleanup.service.js";
+export { editComment, deleteComment } from "./comment.service.js";
 
 //todo==========> Retry orphaned post cleanups (delegates to atomic leased worker cycle)
 export const retryOrphanedPostCleanups = async (limit = 50): Promise<number> => {

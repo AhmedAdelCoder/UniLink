@@ -2,7 +2,6 @@ import { Request , Response } from "express";
 import { applicationServices } from "./application.service.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { ApplicationStatus } from "@prisma/client";
-import { ApplyToJobDTO } from "./validations/application.validation.js";
 import { PaginationQuery } from "../../utils/pagination.js";
 
 
@@ -44,9 +43,9 @@ export const applyToJob = asyncHandler(
     async(req : Request , res : Response) =>{
         const studentId : string = req.user!.userId ;
         const jobId : string = String(req.params.jobId) ;
-        const {cvUrl} = req.body as ApplyToJobDTO ;
+        const cvBuffer : Buffer = req.file!.buffer ;
 
-        await applicationService.applyToJob(studentId , jobId , cvUrl) ;
+        await applicationService.applyToJob(studentId , jobId , cvBuffer) ;
 
         res.status(201).json({
             success : true ,

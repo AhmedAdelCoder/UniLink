@@ -1,4 +1,4 @@
-import { JobStatus, Role } from "@prisma/client";
+import { JobStatus, Role , Prisma } from "@prisma/client";
 import prisma from "../../config/postgres.js";
 import { AppError } from "../../utils/AppError.js";
 import { CreateJobInput, UpdateJobDTO } from "./validations/job.validation.js";
@@ -9,6 +9,9 @@ const JOB_TRANSITIONS: Record<JobStatus, JobStatus[]> = {
     open: [JobStatus.closed],
     closed: [JobStatus.open],
 };
+
+    const escapeLike = (value: string) => value.replace(/[!%_]/g,"!$&");
+
 
 export class jobServices {
 
@@ -51,6 +54,12 @@ export class jobServices {
             where : {
                 recruiterId : recruiterId
             } ,
+            include : {
+                _count : {
+                    select : {applications : true}
+                }
+            }
+            ,
             take : limit + 1 ,
             ...(cursor && { cursor : { id : cursor} , skip : 1 }) ,
 
@@ -180,45 +189,84 @@ export class jobServices {
         });
     }
 
-    // student
+    // student & search    
     async getAllJobs(pagination : PaginationQuery){
 
-        const {limit , cursor} = pagination ;
+        const {limit , cursor , search} = pagination ;
+        const now = new Date() ;
 
-        const where =  {
-                status : JobStatus.open ,
-                OR : [
-                    { deadline : null} ,
-                    { deadline : { gt :  new Date() }}
-                ]
-            } ;
+        const normalizedSearch = search?.trim() ;
+
+        const searchPattern = normalizedSearch ? `%${escapeLike(normalizedSearch)}%` : undefined;
+
+        const publicCondition = Prisma.sql`
+            j.status = ${JobStatus.open} AND (j.deadline IS NULL OR j.deadline > ${now})`
+        
+        const searchCondition = searchPattern ? Prisma.sql`
+            AND(
+                j.title ILIKE ${searchPattern} ESCAPE '!' 
+                OR
+                Exists(
+                    SELECT 1 
+                    FROM unnest(j.skills) As skill(value)
+                    WHERE skill.value ILIKE ${searchPattern} ESCAPE '!'
+                ) 
+            )
+        `
+        : Prisma.empty;
 
         if(cursor) {
-            const cursorJob = await prisma.job.findFirst({
-                where : {
-                    id : cursor ,
-                    ...where
-                } ,
-                select : {
-                    id : true
-                }
-            });
+            const cursorRows = await prisma.$queryRaw<{id : string}[]>(
+                Prisma.sql`
+                    SELECT j.id
+                    from jobs j
+                    WHERE j.id = ${cursor}::uuid
+                    LIMIT 1
+                `
+            );
 
-            if(!cursorJob) {
+            if(cursorRows.length  === 0) {
                 throw new AppError("Invalid cursor" , 400);
             }
         }
+        
+        const cursorCondition = cursor
+        ? Prisma.sql`
+            AND (j.created_at, j.id) < (
+                SELECT j2.created_at, j2.id
+                FROM jobs j2
+                WHERE j2.id = ${cursor}::uuid
+            )
+            `
+        : Prisma.empty;
 
-        const rows =  await prisma.job.findMany({
-            where ,
-            take : limit + 1 ,
-            ...(cursor && { cursor : { id : cursor} , skip : 1}) ,
-            orderBy : [
-                {createdAt : "desc"} ,
-                { id : "desc"}
-            ]
-        });
+        const idRows = await prisma.$queryRaw<{id : string}[]>(
+            Prisma.sql`
+                SELECT j.id
+                from jobs j
+                WHERE ${publicCondition}
+                    ${searchCondition}
+                    ${cursorCondition}
+                ORDER BY j.created_at DESC , j.id DESC
+                LIMIT ${limit + 1}
+            `
+        );
 
-        return buildpage(rows , limit) ;
+        const page = buildpage(idRows , limit) ;
+
+        const jobs = page.items.length > 0 ? await prisma.job.findMany({
+            where : {
+                id : { in : page.items.map(item => item.id)}
+            }
+        }) : [];
+
+        const positionMap = new Map<string, number>(page.items.map((job, index) => [job.id, index]));
+
+        jobs.sort((a, b) =>  positionMap.get(a.id)! - positionMap.get(b.id)! );
+
+        return {
+            items : jobs ,
+            nextCursor : page.nextCursor
+        } ;
     }
 }

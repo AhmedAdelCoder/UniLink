@@ -71,16 +71,20 @@ model User {
 
   // student-oriented profile fields (nullable for recruiters)
   photoUrl         String?   @map("photo_url")
+  photoPublicId    String? @map("photo_public_id")
   bio              String?
   skills           String[]
   projects         Json?
   githubUrl        String?   @map("github_url")
   websiteUrl       String?   @map("website_url")
   cvUrl            String?   @map("cv_url")
+  cvPublicId       String?   @map("cv_public_id")
+
 
   // recruiter-oriented profile fields (nullable for students)
   companyName      String?   @map("company_name") @db.VarChar(150)
   companyLogoUrl   String?   @map("company_logo_url")
+  companyLogoPublicId String? @map("company_logo_public_id")
 
   // presence
   isOnline         Boolean   @default(false) @map("is_online")
@@ -191,6 +195,7 @@ model Application {
   status        ApplicationStatus @default(pending)
   coverLetter   String?           @map("cover_letter")
   cvUrl         String?           @map("cv_url") // snapshot of the CV at time of application
+  cvPublicId    String?           @map("cv_public_id")
   createdAt     DateTime          @default(now()) @map("created_at")
   updatedAt     DateTime          @updatedAt @map("updated_at")
 

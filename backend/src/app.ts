@@ -10,6 +10,7 @@ import jobRouter from "./modules/job/job.route.js";
 import applicationRouter from "./modules/application/application.route.js";
 import jobApplicationRouter from "./modules/application/job-application.route.js";
 import chatRoutes from "./modules/chat/routes/chat.routes.js";
+import profileRouter from "./modules/profile/profile.route.js";
 
 const app = express();
 
@@ -44,6 +45,9 @@ app.use("/api/v1/applications", applicationRouter);
 
 // Chat Routes
 app.use("/api/v1/chat", chatRoutes);
+
+// Profile Routs
+app.use("/api/v1/profile" , profileRouter);
 
 // 404 Handler
 app.use((_req, res) => {

@@ -1,4 +1,4 @@
-import dotenv from 'dotenv';
+﻿import dotenv from 'dotenv';
 import { parseBoundedInt } from './parseBoundedInt.js';
 
 dotenv.config();
@@ -36,6 +36,11 @@ interface Env {
   cleanupWorkerCommentBatchSize: number;
   cleanupWorkerLeaseMs: number;
   cleanupWorkerMaxAttempts: number;
+
+  // CLOUDINARY
+  cloudinaryCloudName: string;
+  cloudinaryApiKey: string;
+  cloudinaryApiSecret: string;
 
   isProd: boolean;
 }
@@ -115,6 +120,11 @@ const env: Env = {
   ),
   cleanupWorkerLeaseMs: parseBoundedInt('CLEANUP_WORKER_LEASE_MS', 120_000, 1_000, 1_800_000),
   cleanupWorkerMaxAttempts: parseBoundedInt('CLEANUP_WORKER_MAX_ATTEMPTS', 5, 1, 50),
+
+  // CLOUDINARY
+  cloudinaryCloudName: getRequired('CLOUDINARY_CLOUD_NAME'),
+  cloudinaryApiKey: getRequired('CLOUDINARY_API_KEY'),
+  cloudinaryApiSecret: getRequired('CLOUDINARY_API_SECRET'),
 
   isProd: process.env.NODE_ENV === 'production',
 };

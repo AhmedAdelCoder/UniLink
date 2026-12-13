@@ -26,9 +26,9 @@ export const createJob = asyncHandler(
 export const getMyJobs = asyncHandler(
     async(req : Request , res : Response) =>{
         const recruiterId : string = req.user!.userId ;
-        const { limit , cursor} = req.validated!.query as PaginationQuery ;
+        const { limit , cursor , search} = req.validated!.query as PaginationQuery ;
 
-        const result = await jobService.getMyJobs(recruiterId , {limit , cursor}) ;
+        const result = await jobService.getMyJobs(recruiterId , {limit , cursor , search}) ;
 
         res.status(200).json({
             success : true ,
@@ -98,12 +98,12 @@ export const deleteJob = asyncHandler(
     }
 )
 
-// recruiter & student
+// recruiter & student & search
 export const getAllJobs = asyncHandler(
     async(req : Request , res : Response) =>{
-        const {limit , cursor} = req.validated!.query as PaginationQuery ;
+        const {limit , cursor , search} = req.validated!.query as PaginationQuery ;
 
-        const result = await jobService.getAllJobs({limit , cursor}) ;
+        const result = await jobService.getAllJobs({limit , cursor , search}) ;
 
         res.status(200).json({
             success : true ,

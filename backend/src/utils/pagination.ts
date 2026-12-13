@@ -3,9 +3,11 @@ import { z } from "zod";
 export const paginationQuerySchema = z.object({
     limit: z.coerce.number().int().min(1).max(50).default(20),
     cursor: z.string().uuid().optional(),
+    search: z.string().trim().max(100).optional().transform(
+    (value) => value || undefined),
 });
 
-export type PaginationQuery = z.infer<typeof paginationQuerySchema> ;
+export type PaginationQuery =  Omit<z.infer<typeof paginationQuerySchema>, "search"> & {search?: string | undefined;};
 
 export const buildpage = <T extends {id : string}>(rows: T[] , limit: number) => {
     const hasMore = rows.length > limit ;

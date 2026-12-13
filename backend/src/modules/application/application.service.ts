@@ -2,6 +2,7 @@ import { ApplicationStatus, JobStatus, Prisma } from "@prisma/client";
 import prisma from "../../config/postgres.js";
 import { AppError } from "../../utils/AppError.js";
 import { buildpage, PaginationQuery } from "../../utils/pagination.js";
+import { safeDeletePdf, uploadPdf } from "../../utils/pdf-upload.js";
 
 const ALLOWED_TRANSITIONS: Record<ApplicationStatus, ApplicationStatus[]> = {
     pending: ["reviewed", "accepted", "rejected"],
@@ -73,7 +74,10 @@ export class applicationServices {
             orderBy : [
                 {createdAt : "desc"} ,
                 { id : "desc"}
-            ]
+            ] ,
+            omit : {
+                cvPublicId : true
+            }
         });
 
         return buildpage(rows , limit) ;
@@ -122,7 +126,35 @@ export class applicationServices {
     }
 
     // student
-    async applyToJob(studentId : string , jobId : string , cvUrl : string){
+    async applyToJob(studentId : string , jobId : string , cvBuffer : Buffer){
+        // preCheck 
+        const job = await prisma.job.findUnique({
+            where: { id: jobId },
+            select: { status: true, deadline: true }
+        });
+
+        if (!job) {
+            throw new AppError("job not found", 404);
+        }
+
+        if (job.status !== JobStatus.open || (job.deadline !== null && job.deadline <= new Date())) {
+            throw new AppError("job is not available", 400);
+        }
+
+        const existing = await prisma.application.findUnique({
+            where: { jobId_studentId: { jobId, studentId } },
+            select: { id: true }
+        });
+
+        if (existing) {
+            throw new AppError("You have already applied to this job", 409);
+        }
+
+        const uploadedCv = await uploadPdf(cvBuffer, "unilink/application-cvs")
+            .catch((err: unknown) => {
+                console.error("Cloudinary CV upload failed:", err);
+                throw new AppError("Failed to upload CV", 502);
+            });
 
         try {
             await prisma.$transaction(async(tx) =>{
@@ -147,12 +179,16 @@ export class applicationServices {
                     data : {
                         jobId : jobId ,
                         studentId : studentId ,
-                        cvUrl : cvUrl
+                        cvUrl : uploadedCv.secure_url ,
+                        cvPublicId : uploadedCv.public_id
                     }
                 });
             });
         }
         catch(err : unknown) {
+
+            await safeDeletePdf(uploadedCv.public_id);
+
             if(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
                 throw new AppError("You have already applied to this job" , 409) ;
             }
@@ -192,7 +228,10 @@ export class applicationServices {
             orderBy : [
                 {createdAt : "desc"} ,
                 { id : "desc"}
-            ]
+            ] ,
+            omit : {
+                cvPublicId : true
+            }
         });
 
         return buildpage(rows , limit) ;
@@ -203,6 +242,9 @@ export class applicationServices {
             where : {
                 id : applicationId ,
                 studentId : studentId
+            } , 
+            omit : {
+                cvPublicId : true
             }
         });
 

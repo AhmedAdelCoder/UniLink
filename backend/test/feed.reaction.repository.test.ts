@@ -45,14 +45,14 @@ describe('feed reaction repository with real MongoDB', () => {
   it('inserts, keeps and changes a post reaction with a single Like document', async () => {
     const p = await post();
     const target = postTarget(p);
-    assert.deepEqual(await repo.upsertReaction({ userId: 'u1', target, type: 'love' }), { previous: null });
+    assert.equal((await repo.upsertReaction({ userId: 'u1', target, type: 'love' }))?.previous, null);
     const stored = await Like.findOne({ user_id: 'u1' }).lean();
     assert.equal(stored?.type, 'love');
     assert.equal(String(stored?.post_id), p.id);
     assert.ok(stored?.comment_id == null);
     assert.ok(stored?.created_at instanceof Date);
-    assert.deepEqual(await repo.upsertReaction({ userId: 'u1', target, type: 'love' }), { previous: 'love' });
-    assert.deepEqual(await repo.upsertReaction({ userId: 'u1', target, type: 'funny' }), { previous: 'love' });
+    assert.equal((await repo.upsertReaction({ userId: 'u1', target, type: 'love' }))?.previous, 'love');
+    assert.equal((await repo.upsertReaction({ userId: 'u1', target, type: 'funny' }))?.previous, 'love');
     assert.equal(await Like.countDocuments({ user_id: 'u1' }), 1);
     assert.equal((await Like.findOne({ user_id: 'u1' }).lean())?.type, 'funny');
   });
@@ -101,7 +101,7 @@ describe('feed reaction repository with real MongoDB', () => {
   it('deletes a reaction and returns its type, then null', async () => {
     const p = await post();
     await repo.upsertReaction({ userId: 'u1', target: postTarget(p), type: 'insightful' });
-    assert.equal(await repo.deleteReaction({ userId: 'u1', target: postTarget(p) }), 'insightful');
+    assert.equal((await repo.deleteReaction({ userId: 'u1', target: postTarget(p) }))?.type, 'insightful');
     assert.equal(await repo.deleteReaction({ userId: 'u1', target: postTarget(p) }), null);
     assert.equal(await repo.deleteReaction({ userId: 'u1', target: { kind: 'post', id: 'bad' } }), null);
   });
@@ -110,29 +110,55 @@ describe('feed reaction repository with real MongoDB', () => {
     const p = await post();
     await Like.collection.insertOne({ user_id: 'u1', post_id: p._id, comment_id: null, created_at: new Date() } as any);
     assert.equal(await repo.findReactionType('u1', postTarget(p)), 'like');
-    assert.deepEqual(await repo.upsertReaction({ userId: 'u1', target: postTarget(p), type: 'love' }), { previous: 'like' });
-    assert.equal(await repo.deleteReaction({ userId: 'u1', target: postTarget(p) }), 'love');
+    assert.equal((await repo.upsertReaction({ userId: 'u1', target: postTarget(p), type: 'love' }))?.previous, 'like');
+    assert.equal((await repo.deleteReaction({ userId: 'u1', target: postTarget(p) }))?.type, 'love');
   });
 
   it('restores the previous reaction state', async () => {
     const p = await post();
     const target = postTarget(p);
-    await repo.upsertReaction({ userId: 'u1', target, type: 'love' });
-    await repo.restoreReaction({ userId: 'u1', target, previous: 'like' });
+    await repo.upsertReaction({ userId: 'u1', target, type: 'like' });
+    const change = await repo.upsertReaction({ userId: 'u1', target, type: 'funny' });
+    assert.ok(change);
+    assert.equal(await repo.rollbackReaction({
+      userId: 'u1', target, previous: 'like', expectedRevision: change!.revision,
+    }), true);
     assert.equal(await repo.findReactionType('u1', target), 'like');
-    await repo.restoreReaction({ userId: 'u1', target, previous: null });
+    const current = await Like.findOne({ user_id: 'u1' }).lean();
+    assert.equal(await repo.rollbackReaction({
+      userId: 'u1', target, previous: null, expectedRevision: current!.__v,
+    }), true);
     assert.equal(await repo.findReactionType('u1', target), null);
   });
 
-    it('re-creates a deleted reaction when restoring it', async () => {
+  it('does not roll back over a newer same-user reaction', async () => {
+    const p = await post();
+    const target = postTarget(p);
+    const first = await repo.upsertReaction({ userId: 'u1', target, type: 'love' });
+    const newer = await repo.upsertReaction({ userId: 'u1', target, type: 'funny' });
+    assert.ok(first && newer);
+    assert.equal(await repo.rollbackReaction({
+      userId: 'u1', target, previous: first!.previous, expectedRevision: first!.revision,
+    }), false);
+    assert.equal(await repo.findReactionType('u1', target), 'funny');
+  });
+
+  it('re-creates a deleted reaction only when no newer reaction exists', async () => {
     const p = await post();
     const target = postTarget(p);
     await repo.upsertReaction({ userId: 'u1', target, type: 'celebrate' });
-    await repo.deleteReaction({ userId: 'u1', target });
+    const deleted = await repo.deleteReaction({ userId: 'u1', target });
+    assert.ok(deleted);
     assert.equal(await repo.findReactionType('u1', target), null);
-    await repo.restoreReaction({ userId: 'u1', target, previous: 'celebrate' });
+    assert.equal(await repo.restoreDeletedReaction({ userId: 'u1', target, deleted: deleted! }), true);
     assert.equal(await repo.findReactionType('u1', target), 'celebrate');
     assert.equal(await Like.countDocuments({ user_id: 'u1' }), 1);
+
+    const nextDelete = await repo.deleteReaction({ userId: 'u1', target });
+    assert.ok(nextDelete);
+    await repo.upsertReaction({ userId: 'u1', target, type: 'funny' });
+    assert.equal(await repo.restoreDeletedReaction({ userId: 'u1', target, deleted: nextDelete! }), false);
+    assert.equal(await repo.findReactionType('u1', target), 'funny');
   });
 
   it('adds a first reaction to both counters', async () => {
@@ -160,7 +186,7 @@ describe('feed reaction repository with real MongoDB', () => {
     assert.equal(snap?.reaction_counts?.love, 1);
   });
 
-  it('floors every counter at zero', async () => {
+  it('clamps returned snapshots while keeping stored deltas unfloored', async () => {
     const p = await post();
     const snap = await repo.applyCounterDeltas({
       target: postTarget(p),
@@ -169,6 +195,29 @@ describe('feed reaction repository with real MongoDB', () => {
     });
     assert.equal(snap?.like_count, 0);
     assert.equal(snap?.reaction_counts?.love, 0);
+    const stored = await Post.findById(p._id).lean();
+    assert.equal(stored?.like_count, -1);
+    assert.equal(stored?.reaction_counts?.love, -1);
+  });
+
+    it('lets counter deltas commute so out-of-order delivery cannot desync the counters', async () => {
+    // One user: PUT love and PUT funny race. The type change (love -> funny) can reach the
+    // counters BEFORE the first reaction's +1. The end state must still be one funny reaction.
+    const p = await post();
+    const target = postTarget(p);
+    await repo.applyCounterDeltas({
+      target,
+      deltas: { total: 0, byType: { love: -1, funny: 1 } },
+      requireActive: true,
+    });
+    const snap = await repo.applyCounterDeltas({
+      target,
+      deltas: { total: 1, byType: { love: 1 } },
+      requireActive: true,
+    });
+    assert.equal(snap?.like_count, 1);
+    assert.equal(snap?.reaction_counts?.love ?? 0, 0);
+    assert.equal(snap?.reaction_counts?.funny, 1);
   });
 
   it('works on a legacy post that has no reaction_counts field', async () => {

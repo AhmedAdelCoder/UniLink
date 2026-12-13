@@ -11,6 +11,9 @@ import {
   getComments,
   likeComment,
   unlikeComment,
+  editComment,
+  deleteComment,
+  getReplies,
 } from "./feed.service.js";
 
 import type {
@@ -21,7 +24,19 @@ import type {
   CreateCommentInput,
   GetCommentsQuery,
   CommentIdParam,
+  UpdateCommentInput,
+  GetRepliesQuery,
+  SetReactionInput,
+  GetReactionsQuery,
 } from "./feed.validation.js";
+
+import {
+  setPostReaction,
+  removePostReaction,
+  setCommentReaction,
+  removeCommentReaction,
+  getPostReactions,
+} from "./reaction.service.js";
 
 //!=============== Handl req&res getFeedController ==============
 export const getFeedController: RequestHandler = async (req, res) => {
@@ -134,6 +149,26 @@ export const getCommentsController: RequestHandler = async (req, res) => {
   });
 };
 
+export const editCommentController: RequestHandler = async (req, res) => {
+  const { commentId } = req.validated!.params as CommentIdParam;
+  const input = req.body as UpdateCommentInput;
+  const data = await editComment(req.user!.userId, commentId, input);
+  res.status(200).json({ success: true, data });
+};
+
+export const deleteCommentController: RequestHandler = async (req, res) => {
+  const { commentId } = req.validated!.params as CommentIdParam;
+  const data = await deleteComment(req.user!.userId, commentId);
+  res.status(200).json({ success: true, data });
+};
+
+export const getRepliesController: RequestHandler = async (req, res) => {
+  const { commentId } = req.validated!.params as CommentIdParam;
+  const { limit, cursor } = req.validated!.query as GetRepliesQuery;
+  const data = await getReplies(req.user!.userId, commentId, limit, cursor);
+  res.status(200).json({ success: true, data });
+};
+
 
 //todo ==========>Handel Like Comment  
 export const likeCommentController: RequestHandler = async (req, res) => {
@@ -159,4 +194,39 @@ export const unlikeCommentController: RequestHandler = async (req, res) => {
     success: true,
     data,
   });
+};
+
+
+//todo=================> Reaction
+export const setPostReactionController: RequestHandler = async (req, res) => {
+  const { postId } = req.validated!.params as PostIdParam;
+  const { type } = req.body as SetReactionInput;
+  const data = await setPostReaction(req.user!.userId, postId, type);
+  res.status(200).json({ success: true, data });
+};
+
+export const removePostReactionController: RequestHandler = async (req, res) => {
+  const { postId } = req.validated!.params as PostIdParam;
+  const data = await removePostReaction(req.user!.userId, postId);
+  res.status(200).json({ success: true, data });
+};
+
+export const setCommentReactionController: RequestHandler = async (req, res) => {
+  const { commentId } = req.validated!.params as CommentIdParam;
+  const { type } = req.body as SetReactionInput;
+  const data = await setCommentReaction(req.user!.userId, commentId, type);
+  res.status(200).json({ success: true, data });
+};
+
+export const removeCommentReactionController: RequestHandler = async (req, res) => {
+  const { commentId } = req.validated!.params as CommentIdParam;
+  const data = await removeCommentReaction(req.user!.userId, commentId);
+  res.status(200).json({ success: true, data });
+};
+
+export const getPostReactionsController: RequestHandler = async (req, res) => {
+  const { postId } = req.validated!.params as PostIdParam;
+  const query = req.validated!.query as GetReactionsQuery;
+  const data = await getPostReactions(postId, query);
+  res.status(200).json({ success: true, data });
 };

@@ -42,6 +42,44 @@ describe('feed comment repository with real MongoDB', () => {
     assert.equal(await repository.isPostActive('invalid'), false);
   });
 
+  it('finds a comment within its post and returns null for wrong, missing, or invalid ids', async () => {
+    const p = await post(); const other = await post(); const c = await comment(p._id);
+    assert.equal((await repository.findCommentInPost(c.id, p.id))?._id.toString(), c.id);
+    assert.equal(await repository.findCommentInPost(c.id, other.id), null);
+    assert.equal(await repository.findCommentInPost(new Types.ObjectId(), p.id), null);
+    assert.equal(await repository.findCommentInPost('invalid', p.id), null);
+  });
+
+  it('increments thread reply counts for top-level comments including placeholders only', async () => {
+    const p = await post(); const other = await post(); const active = await comment(p._id);
+    assert.equal((await repository.incrementThreadReplyCount(active.id, p.id))?.reply_count, 1);
+    const placeholder = await comment(p._id, { is_deleted: true, content: '', reply_count: 2 });
+    assert.equal((await repository.incrementThreadReplyCount(placeholder.id, p.id))?.reply_count, 3);
+    const reply = await comment(p._id, { parent_comment_id: active._id });
+    assert.equal(await repository.incrementThreadReplyCount(reply.id, p.id), null);
+    assert.equal(await repository.incrementThreadReplyCount(active.id, other.id), null);
+    assert.equal(await repository.incrementThreadReplyCount(new Types.ObjectId(), p.id), null);
+  });
+
+  it('inserts a plain comment object and deletes it by id', async () => {
+    const p = await post();
+    const created = await repository.insertComment({
+      post_id: p._id,
+      author_id: 'author',
+      parent_comment_id: null,
+      reply_to_comment_id: null,
+      reply_to_user_id: null,
+      content: 'plain object',
+    });
+    assert.ok(created);
+    assert.equal(typeof (created as any).toObject, 'undefined');
+    assert.equal((created as any).content, 'plain object');
+    assert.equal((created as any).author_id, 'author');
+    assert.equal(await repository.deleteCommentDoc((created as any)._id), true);
+    assert.equal(await repository.deleteCommentDoc((created as any)._id), false);
+    assert.equal(await repository.deleteCommentDoc('invalid'), false);
+  });
+
   it('updates content only for the owner and rejects invalid length', async () => {
     const p = await post(); const c = await comment(p._id); const editedAt = new Date('2026-01-01T00:00:00Z');
     const updated = await repository.updateCommentContentIfOwner({ commentId: c.id, authorId: 'author', content: 'updated', editedAt });

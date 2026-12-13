@@ -326,7 +326,7 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
       assert.equal(db.posts.get(String(postB.id))?.comment_count, 0);
     });
 
-    it('should preserve one-level reply restriction', async () => {
+    it('should re-parent a reply to a reply under its top-level comment (behavior change: no longer rejected with 400)', async () => {
       const post = await createPost(authorId, { content: 'One-level reply test', skills_tags: [] });
       const rootComment = await createComment(user1, String(post.id), {
         content: 'Root level comment',
@@ -339,23 +339,16 @@ describe('UniLink Feed Service - Phase 1 Data Integrity & Reliability Tests', ()
       });
       assert.equal(String(firstReply.parent_comment_id), String(rootComment.id));
 
-      // Attempt 2-level reply (reply to a reply)
-      await assert.rejects(
-        async () => {
-          await createComment(user3, String(post.id), {
-            content: 'Second level reply attempt',
-            parent_comment_id: String(firstReply.id),
-          });
-        },
-        {
-          name: 'AppError',
-          message: 'Replies can only be one level deep',
-          statusCode: 400,
-        }
-      );
-
-      // Post comment_count should be 2 (root + 1 reply)
-      assert.equal(db.posts.get(String(post.id))?.comment_count, 2);
+      const secondReply = await createComment(user3, String(post.id), {
+        content: 'Second level reply attempt',
+        parent_comment_id: String(firstReply.id),
+      });
+      assert.equal(String(secondReply.parent_comment_id), String(rootComment.id));
+      assert.equal(String(secondReply.reply_to_comment_id), String(firstReply.id));
+      assert.equal(secondReply.reply_to_user_name, 'User Two');
+      assert.equal(db.posts.get(String(post.id))?.comment_count, 3);
+      assert.equal(db.comments.get(String(rootComment.id))?.reply_count, 2);
+      assert.equal(db.comments.get(String(firstReply.id))?.reply_count, 0);
     });
 
     it('should reject comment creation on a deleted post', async () => {

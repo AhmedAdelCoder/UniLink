@@ -129,6 +129,7 @@ export class MockDatabaseFixture {
       findById: Comment.findById,
       create: Comment.create,
       findByIdAndUpdate: Comment.findByIdAndUpdate,
+      findOneAndUpdate: Comment.findOneAndUpdate,
       deleteMany: Comment.deleteMany,
       deleteOne: Comment.deleteOne,
     };
@@ -595,6 +596,31 @@ export class MockDatabaseFixture {
       return chain;
     };
 
+    (Comment as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+      filter: Record<string, unknown>,
+      update: Record<string, unknown> | Array<Record<string, unknown>>,
+      _options?: Record<string, unknown>,
+    ) => {
+      self.checkFault('Comment.findOneAndUpdate');
+      const chain = withThenable(
+        {
+          select() { return chain; },
+          session() { return chain; },
+          lean() { return chain; },
+          exec() { return Promise.resolve().then(run); },
+        },
+        run,
+      );
+      function run() {
+        self.checkFault('Comment.findOneAndUpdate');
+        const target = Array.from(self.comments.values()).find((comment) => self.matchesCommentFilter(comment, filter));
+        if (!target) return null;
+        self.applyCommentUpdate(target, update);
+        return self.cloneDoc(target);
+      }
+      return chain;
+    };
+
     (Comment as unknown as { deleteMany: unknown }).deleteMany = async (filter: Record<string, unknown>) => {
       self.checkFault('Comment.deleteMany');
       let count = 0;
@@ -799,6 +825,14 @@ export class MockDatabaseFixture {
         return false;
       }
     }
+    if ('is_deleted' in filter) {
+      const value = filter.is_deleted;
+      if (typeof value === 'object' && value !== null && '$ne' in value) {
+        if (comment.is_deleted === (value as { $ne: unknown }).$ne) return false;
+      } else if (comment.is_deleted !== value) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -867,6 +901,9 @@ export class MockDatabaseFixture {
           if (s.like_count && typeof s.like_count === 'object' && '$max' in s.like_count) {
             comment.like_count = Math.max(0, comment.like_count - 1);
           }
+          if (s.reply_count && typeof s.reply_count === 'object' && '$max' in s.reply_count) {
+            comment.reply_count = Math.max(0, Number(comment.reply_count ?? 0) - 1);
+          }
         }
       }
       return;
@@ -875,6 +912,7 @@ export class MockDatabaseFixture {
     if (update.$inc) {
       const inc = update.$inc as Record<string, number>;
       if (inc.like_count) comment.like_count += inc.like_count;
+      if (inc.reply_count) comment.reply_count = Number(comment.reply_count ?? 0) + inc.reply_count;
     }
   }
 }

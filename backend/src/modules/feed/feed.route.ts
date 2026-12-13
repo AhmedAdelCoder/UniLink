@@ -11,6 +11,14 @@ import {
   likeCommentController,
   unlikeCommentController,
   deletePostController,
+  editCommentController,
+  deleteCommentController,
+  getRepliesController,
+  setCommentReactionController,
+  removeCommentReactionController,
+  removePostReactionController,
+  setPostReactionController,
+  getPostReactionsController,
 } from "./feed.controller.js";
 
 import { authMiddleware } from "../../middlewares/authmiddleware.js";
@@ -23,12 +31,35 @@ import {
   postIdParamSchema,
   createCommentSchema,
   getCommentsQuerySchema,
+  updateCommentSchema,
+  getRepliesQuerySchema,
   commentIdParamSchema,
+  setReactionSchema,
+  getReactionsQuerySchema,
 } from "./feed.validation.js";
 
 const router = Router();
 
 router.use(authMiddleware());
+
+router.patch(
+  "/comments/:commentId",
+  validate(commentIdParamSchema, "params"),
+  validate(updateCommentSchema, "body"),
+  editCommentController,
+);
+router.delete(
+  "/comments/:commentId",
+  validate(commentIdParamSchema, "params"),
+  deleteCommentController,
+);
+router.get(
+  "/comments/:commentId/replies",
+  validate(commentIdParamSchema, "params"),
+  validate(getRepliesQuerySchema, "query"),
+  getRepliesController,
+);
+
 //============= Post ==================
 router.get("/", validate(getFeedQuerySchema, "query"), getFeedController);
 
@@ -70,7 +101,6 @@ router.post(
 
 router.get(
   "/:postId/comments",
-  authMiddleware(),
   validate(postIdParamSchema, "params"),
   validate(getCommentsQuerySchema, "query"),
   getCommentsController,
@@ -86,6 +116,37 @@ router.delete(
   "/comments/:commentId/like",
   validate(commentIdParamSchema, "params"),
   unlikeCommentController,
+);
+
+//============ Reaction ==================
+router.put(
+  "/comments/:commentId/reaction",
+  validate(commentIdParamSchema, "params"),
+  validate(setReactionSchema, "body"),
+  setCommentReactionController,
+);
+router.delete(
+  "/comments/:commentId/reaction",
+  validate(commentIdParamSchema, "params"),
+  removeCommentReactionController,
+);
+router.put(
+  "/:postId/reaction",
+  validate(postIdParamSchema, "params"),
+  validate(setReactionSchema, "body"),
+  setPostReactionController,
+);
+router.delete(
+  "/:postId/reaction",
+  validate(postIdParamSchema, "params"),
+  removePostReactionController,
+);
+
+router.get(
+  "/:postId/reactions",
+  validate(postIdParamSchema, "params"),
+  validate(getReactionsQuerySchema, "query"),
+  getPostReactionsController,
 );
 
 export default router;

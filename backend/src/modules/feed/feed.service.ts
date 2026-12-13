@@ -7,7 +7,6 @@ import prisma from "../../config/postgres.js";
 
 import type {
   CreatePostInput,
-  CreateCommentInput,
   UpdatePostInput,
 } from "./feed.validation.js";
 
@@ -23,36 +22,42 @@ import {
 } from "./cleanup.worker.js";
 import { toPostDto,toCommentDto } from "./mappers/feed.mapper.js";
 import type { ReactionType } from "./reaction.constants.js";
+import { decodeCursor, encodeCursor } from "./cursor.js";
+import { applyCounterDeltas, restoreDeletedReaction } from "./repositories/reaction.repository.js";
+import type { DeletedReaction, ReactionTarget } from "./repositories/reaction.repository.js";
+import { resolveImages, imageFields } from "./post-images.js";
 
-const encodeCursor = (post: {
-  created_at: Date;
-  _id: Types.ObjectId;
-}) => {
-  return Buffer.from(
-    `${post.created_at.toISOString()}|${post._id}`
-  ).toString("base64url");
-};
-
-const decodeCursor = (cursor: string) => {
-  const [iso, id] = Buffer.from(cursor, "base64url")
-    .toString()
-    .split("|");
-
-  const date = new Date(iso ?? "");
-
-  if (
-    Number.isNaN(date.getTime()) ||
-    !id ||
-    !Types.ObjectId.isValid(id)
-  ) {
-    throw new AppError("Invalid cursor", 400);
+async function compensateLegacyUnlike(input: {
+  userId: string;
+  target: ReactionTarget;
+  deletedLike: DeletedReaction;
+  removedType: ReactionType;
+}) {
+  try {
+    const restored = await restoreDeletedReaction({
+      userId: input.userId,
+      target: input.target,
+      deleted: input.deletedLike,
+    });
+    if (!restored) {
+      // A newer Like occupies this key. Keep it and apply the failed delete's
+      // commutative delta so its later operation remains represented in counters.
+      const snapshot = await applyCounterDeltas({
+        target: input.target,
+        deltas: { total: -1, byType: { [input.removedType]: -1 } },
+        requireActive: false,
+      });
+      if (!snapshot) throw new AppError("Reaction target not found", 404);
+    }
+  } catch (error) {
+    console.error("[Feed] Legacy unlike compensation failed", {
+      userId: input.userId,
+      target: input.target.kind,
+      targetId: String(input.target.id),
+      error,
+    });
   }
-
-  return {
-    date,
-    id: new Types.ObjectId(id),
-  };
-};
+}
 
 //============= getFeed ===========
 export const getFeed = async (
@@ -160,7 +165,6 @@ export const getFeed = async (
 };
 
 //!================== POST ========================
-
 //todo========>Create Post
 export const createPost = async (
   authorId: string,
@@ -178,8 +182,7 @@ export const createPost = async (
   const post = await Post.create({
     author_id: authorId,
     content: input.content,
-    image_url: input.image_url ?? null,
-    image_urls: input.image_url ? [input.image_url] : [],
+    ...imageFields(resolveImages(input) ?? []),
     skills_tags: input.skills_tags,
     like_count: 0,
     comment_count: 0,
@@ -208,15 +211,13 @@ export const updatePost = async (
     throw new AppError("You are not allowed to update this post", 403);
   }
 
-  const setFields: Record<string, unknown> = {
-    ...input,
-    edited_at: new Date(),
-  };
-  if (input.image_url !== undefined) {
-    setFields.image_urls = typeof input.image_url === "string"
-      ? [input.image_url]
-      : [];
-  }
+  // Only the fields the client sent are written. Images always move together
+  // (image_urls is the source of truth, image_url mirrors its first item).
+  const setFields: Record<string, unknown> = { edited_at: new Date() };
+  if (input.content !== undefined) setFields.content = input.content;
+  if (input.skills_tags !== undefined) setFields.skills_tags = input.skills_tags;
+  const images = resolveImages(input);
+  if (images !== undefined) Object.assign(setFields, imageFields(images));
 
   const updatedPost = await Post.findOneAndUpdate(
     {
@@ -262,7 +263,6 @@ export const likePost = async (
   options?: TransactionOptions
 ) => {
   return runInTransaction(async (session) => {
-    // 1. Verify post exists and is not deleted
     const postQuery = Post.findOne({ _id: postId, deleted_at: null }).select("_id");
     if (session) postQuery.session(session);
     const post = await postQuery;
@@ -271,12 +271,11 @@ export const likePost = async (
       throw new AppError("Post not found", 404);
     }
 
-    // 2. Insert Like document (unique index prevents duplicates)
     let createdLikeId: Types.ObjectId | null = null;
     try {
       if (session) {
         const [createdLike] = await Like.create(
-          [{ user_id: userId, post_id: new Types.ObjectId(postId) }],
+          [{ user_id: userId, post_id: new Types.ObjectId(postId), type: "like" }],
           { session }
         );
         createdLikeId = createdLike._id;
@@ -284,6 +283,7 @@ export const likePost = async (
         const createdLike = await Like.create({
           user_id: userId,
           post_id: new Types.ObjectId(postId),
+          type: "like",
         });
         createdLikeId = createdLike._id;
       }
@@ -294,12 +294,12 @@ export const likePost = async (
       throw error;
     }
 
-    // 3. Atomically increment post like_count
+    // like_count is the total of all reactions; reaction_counts.like moves with it.
     let updatedPost;
     try {
       const updateQuery = Post.findOneAndUpdate(
         { _id: postId, deleted_at: null },
-        { $inc: { like_count: 1 } },
+        { $inc: { like_count: 1, "reaction_counts.like": 1 } },
         {
           returnDocument: "after",
           select: "like_count",
@@ -308,28 +308,25 @@ export const likePost = async (
       if (session) updateQuery.session(session);
       updatedPost = await updateQuery;
     } catch (err) {
-      // Standalone compensation on error
       if (!session && createdLikeId) {
-        await Like.deleteOne({ _id: createdLikeId }).catch(() => {});
+        await Like.deleteOne({ _id: createdLikeId, type: "like" }).catch(() => {});
       }
       throw err;
     }
 
     if (!updatedPost) {
-      // Standalone compensation: rollback like if post disappeared concurrently
       if (!session && createdLikeId) {
-        await Like.deleteOne({ _id: createdLikeId }).catch(() => {});
+        await Like.deleteOne({ _id: createdLikeId, type: "like" }).catch(() => {});
       }
       throw new AppError("Post not found", 404);
     }
 
     return {
       liked: true,
-      like_count: updatedPost.like_count,
+      like_count: Math.max(0, updatedPost.like_count),
     };
   }, options);
 };
-
 //todo========> unlikePost 
 export const unlikePost = async (
   userId: string,
@@ -337,7 +334,6 @@ export const unlikePost = async (
   options?: TransactionOptions
 ) => {
   return runInTransaction(async (session) => {
-    // 1. Delete like document atomically
     const deleteQuery = Like.findOneAndDelete({
       user_id: userId,
       post_id: postId,
@@ -349,39 +345,49 @@ export const unlikePost = async (
       throw new AppError("Post not liked", 404);
     }
 
-    // 2. Decrement post like_count safely (prevent negative numbers)
-    const updateQuery = Post.findOneAndUpdate(
-      { _id: postId },
-      [
-        {
-          $set: {
-            like_count: {
-              $max: [0, { $subtract: ["$like_count", 1] }],
-            },
-          },
-        },
-      ],
-      {
-        returnDocument: "after",
-        select: "like_count",
-      }
-    );
-    if (session) updateQuery.session(session);
-    const updatedPost = await updateQuery;
+    // The removed Like may be any reaction type: decrement that type's counter.
+    // Plain subtraction (no floor) so concurrent changes commute; reads clamp at 0.
+    const removedType = (deletedLike.type ?? "like") as ReactionType;
+    const deletedState: DeletedReaction = {
+      type: removedType,
+      revision: deletedLike.__v ?? 0,
+      createdAt: deletedLike.created_at,
+    };
+    const typePath = `reaction_counts.${removedType}`;
 
-    if (!updatedPost) {
-      throw new AppError("Post not found", 404);
+    let updatedPost;
+    try {
+      const updateQuery = Post.findOneAndUpdate(
+        { _id: postId },
+        { $inc: { like_count: -1, [typePath]: -1 } },
+        {
+          returnDocument: "after",
+          select: "like_count",
+        }
+      );
+      if (session) updateQuery.session(session);
+      updatedPost = await updateQuery;
+      if (!updatedPost) throw new AppError("Post not found", 404);
+    } catch (error) {
+      if (!session) {
+        await compensateLegacyUnlike({
+          userId,
+          target: { kind: "post", id: postId },
+          deletedLike: deletedState,
+          removedType,
+        });
+      }
+      throw error;
     }
 
     return {
       liked: false,
-      like_count: updatedPost.like_count,
+      like_count: Math.max(0, updatedPost.like_count),
     };
   }, options);
 };
-
 export { cleanupPostResources } from "./cleanup.service.js";
-export { editComment, deleteComment } from "./comment.service.js";
+export { editComment, deleteComment, createComment, getReplies } from "./comment.service.js";
 
 //todo==========> Retry orphaned post cleanups (delegates to atomic leased worker cycle)
 export const retryOrphanedPostCleanups = async (limit = 50): Promise<number> => {
@@ -475,126 +481,6 @@ export const deletePost = async (
 
 //!============== Comment ===========================
 
-//todo========> Create Comment 
-export const createComment = async (
-  authorId: string,
-  postId: string,
-  input: CreateCommentInput,
-  options?: TransactionOptions
-) => {
-  // Verify author in PostgreSQL first
-  const author = await prisma.user.findUnique({
-    where: { id: authorId },
-    select: {
-      id: true,
-      fullName: true,
-      photoUrl: true,
-    },
-  });
-
-  if (!author) {
-    throw new AppError("Author not found", 404);
-  }
-
-  return runInTransaction(async (session) => {
-    // 1. Verify post exists and is not deleted
-    const postQuery = Post.findOne({ _id: postId, deleted_at: null }).select("_id");
-    if (session) postQuery.session(session);
-    const post = await postQuery;
-
-    if (!post) {
-      throw new AppError("Post not found", 404);
-    }
-
-    // 2. Validate parent comment belongs to the same post and is not a nested reply
-    if (input.parent_comment_id) {
-      const parentQuery = Comment.findOne({
-        _id: input.parent_comment_id,
-        post_id: postId,
-      }).select("_id parent_comment_id");
-      if (session) parentQuery.session(session);
-      const parentComment = await parentQuery;
-
-      if (!parentComment) {
-        throw new AppError("Parent comment not found", 404);
-      }
-
-      if (parentComment.parent_comment_id) {
-        throw new AppError(
-          "Replies can only be one level deep",
-          400
-        );
-      }
-    }
-
-    // 3. Create comment document
-    let createdComment: InstanceType<typeof Comment>;
-    if (session) {
-      const [doc] = await Comment.create(
-        [
-          {
-            post_id: new Types.ObjectId(postId),
-            author_id: authorId,
-            parent_comment_id: input.parent_comment_id
-              ? new Types.ObjectId(input.parent_comment_id)
-              : null,
-            content: input.content,
-            like_count: 0,
-          },
-        ],
-        { session }
-      );
-      createdComment = doc;
-    } else {
-      createdComment = await Comment.create({
-        post_id: new Types.ObjectId(postId),
-        author_id: authorId,
-        parent_comment_id: input.parent_comment_id
-          ? new Types.ObjectId(input.parent_comment_id)
-          : null,
-        content: input.content,
-        like_count: 0,
-      });
-    }
-
-    // 4. Increment post comment_count
-    let updatedPost;
-    try {
-      const postUpdateQuery = Post.findOneAndUpdate(
-        { _id: postId, deleted_at: null },
-        { $inc: { comment_count: 1 } },
-        { returnDocument: "after", select: "_id" }
-      );
-      if (session) postUpdateQuery.session(session);
-      updatedPost = await postUpdateQuery;
-    } catch (err) {
-      // Standalone compensation
-      if (!session) {
-        await Comment.deleteOne({ _id: createdComment._id }).catch(() => {});
-      }
-      throw err;
-    }
-
-    if (!updatedPost) {
-      // Standalone compensation: rollback created comment if post disappeared
-      if (!session) {
-        await Comment.deleteOne({ _id: createdComment._id }).catch(() => {});
-      }
-      throw new AppError("Post not found", 404);
-    }
-
-    return {
-      id: createdComment._id,
-      post_id: createdComment.post_id,
-      parent_comment_id: createdComment.parent_comment_id,
-      content: createdComment.content,
-      like_count: createdComment.like_count,
-      created_at: createdComment.created_at,
-      author: { id: author.id, fullName: author.fullName, photoUrl: author.photoUrl },
-    };
-  }, options);
-};
-
 //todo========> Like Comment 
 export const likeComment = async (
   userId: string,
@@ -602,21 +488,26 @@ export const likeComment = async (
   options?: TransactionOptions
 ) => {
   return runInTransaction(async (session) => {
-    // 1. Verify comment exists
-    const commentQuery = Comment.findById(commentId).select("_id");
+    // A soft-deleted comment, or a comment on a deleted post, cannot be liked.
+    const commentQuery = Comment.findById(commentId).select("_id post_id is_deleted");
     if (session) commentQuery.session(session);
     const comment = await commentQuery;
 
-    if (!comment) {
+    if (!comment || comment.is_deleted) {
       throw new AppError("Comment not found", 404);
     }
 
-    // 2. Insert Like document
+    const postQuery = Post.findOne({ _id: comment.post_id, deleted_at: null }).select("_id");
+    if (session) postQuery.session(session);
+    if (!(await postQuery)) {
+      throw new AppError("Comment not found", 404);
+    }
+
     let createdLikeId: Types.ObjectId | null = null;
     try {
       if (session) {
         const [createdLike] = await Like.create(
-          [{ user_id: userId, comment_id: new Types.ObjectId(commentId) }],
+          [{ user_id: userId, comment_id: new Types.ObjectId(commentId), type: "like" }],
           { session }
         );
         createdLikeId = createdLike._id;
@@ -624,6 +515,7 @@ export const likeComment = async (
         const createdLike = await Like.create({
           user_id: userId,
           comment_id: new Types.ObjectId(commentId),
+          type: "like",
         });
         createdLikeId = createdLike._id;
       }
@@ -634,14 +526,13 @@ export const likeComment = async (
       throw error;
     }
 
-    // 3. Atomically increment comment like_count
     let updatedComment;
     try {
       const updateQuery = Comment.findByIdAndUpdate(
         commentId,
-        { $inc: { like_count: 1 } },
+        { $inc: { like_count: 1, "reaction_counts.like": 1 } },
         {
-           returnDocument: "after" ,
+          returnDocument: "after",
           select: "like_count",
         }
       );
@@ -649,71 +540,96 @@ export const likeComment = async (
       updatedComment = await updateQuery;
     } catch (err) {
       if (!session && createdLikeId) {
-        await Like.deleteOne({ _id: createdLikeId }).catch(() => {});
+        await Like.deleteOne({ _id: createdLikeId, type: "like" }).catch(() => {});
       }
       throw err;
     }
 
     if (!updatedComment) {
       if (!session && createdLikeId) {
-        await Like.deleteOne({ _id: createdLikeId }).catch(() => {});
+        await Like.deleteOne({ _id: createdLikeId, type: "like" }).catch(() => {});
       }
       throw new AppError("Comment not found", 404);
     }
 
     return {
       liked: true,
-      like_count: updatedComment.like_count,
+      like_count: Math.max(0, updatedComment.like_count),
     };
   }, options);
 };
 
 //todo========> Unlike Comment 
+
 export const unlikeComment = async (
   userId: string,
   commentId: string,
   options?: TransactionOptions
 ) => {
   return runInTransaction(async (session) => {
-    // 1. Delete like document atomically
     const deleteQuery = Like.findOneAndDelete({
       user_id: userId,
       comment_id: commentId,
     });
+
     if (session) deleteQuery.session(session);
+
     const deletedLike = await deleteQuery;
 
     if (!deletedLike) {
       throw new AppError("Comment not liked", 404);
     }
 
-    // 2. Decrement comment like_count safely (guarded against negative values)
-    const updateQuery = Comment.findByIdAndUpdate(
-      commentId,
-      [
+    const removedType = (deletedLike.type ?? "like") as ReactionType;
+
+    const deletedState: DeletedReaction = {
+      type: removedType,
+      revision: deletedLike.__v ?? 0,
+      createdAt: deletedLike.created_at,
+    };
+
+    const typePath = `reaction_counts.${removedType}`;
+
+    let updatedComment;
+
+    try {
+      const updateQuery = Comment.findByIdAndUpdate(
+        commentId,
         {
-          $set: {
-            like_count: {
-              $max: [0, { $subtract: ["$like_count", 1] }],
-            },
+          $inc: {
+            like_count: -1,
+            [typePath]: -1,
           },
         },
-      ],
-      {
-       returnDocument: "after" ,
-        select: "like_count",
-      }
-    );
-    if (session) updateQuery.session(session);
-    const updatedComment = await updateQuery;
+        {
+          returnDocument: "after",
+          select: "like_count",
+        }
+      );
 
-    if (!updatedComment) {
-      throw new AppError("Comment not found", 404);
+      if (session) updateQuery.session(session);
+
+      updatedComment = await updateQuery;
+
+      if (!updatedComment) {
+        throw new AppError("Comment not found", 404);
+      }
+    } catch (error) {
+      if (!session) {
+        await compensateLegacyUnlike({
+          userId,
+          target: { kind: "comment", id: commentId },
+          deletedLike: deletedState,
+          removedType,
+        });
+      }
+
+      throw error;
     }
 
     return {
       liked: false,
-      like_count: updatedComment.like_count,
+      like_count: Math.max(0, updatedComment.like_count),
     };
   }, options);
 };

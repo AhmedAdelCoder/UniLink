@@ -9,10 +9,13 @@ import {
   setCommentReaction,
   setPostReaction,
 } from '../src/modules/feed/reaction.service.js';
+import { unlikeComment, unlikePost, likePost } from '../src/modules/feed/feed.service.js';
+
 import Comment from '../src/modules/feed/models/Comment.js';
 import Like from '../src/modules/feed/models/Like.js';
 import Post from '../src/modules/feed/models/Post.js';
 import { REACTION_TYPES } from '../src/modules/feed/reaction.constants.js';
+import { applyCounterDeltas } from '../src/modules/feed/repositories/reaction.repository.js';
 import { isMongoDuplicateKeyError } from '../src/utils/isMongoDuplicateKeyError.js';
 import { isTransactionSupported } from '../src/utils/transaction.js';
 
@@ -60,8 +63,36 @@ const failingQuery = (failure: Error) => () =>
   ({
     select() { return this; },
     lean() { return this; },
+    session() { return this; },
     exec: async () => { throw failure; },
+    then: (resolve: (value: never) => unknown, reject: (error: Error) => unknown) =>
+      Promise.reject(failure).then(resolve, reject),
   }) as any;
+
+function holdAndFailFirstCounterUpdate(model: any) {
+  const original = model.findOneAndUpdate;
+  let signalStarted!: () => void;
+  let release!: () => void;
+  let calls = 0;
+  const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const failure = new Error('first counter update failed');
+
+  mock.method(model, 'findOneAndUpdate', function (...args: any[]) {
+    if (calls++ > 0) return original.apply(model, args);
+    return {
+      select() { return this; },
+      lean() { return this; },
+      exec: async () => {
+        signalStarted();
+        await gate;
+        throw failure;
+      },
+    } as any;
+  });
+
+  return { started, release, failure };
+}
 
 function defineScenarios() {
   it('sets a first reaction on a post', async () => {
@@ -205,6 +236,39 @@ function defineScenarios() {
       await assertConsistent('post', p._id);
     }
   });
+
+    it('keeps counters equal to the Like documents when one user mixes PUT and DELETE concurrently', async () => {
+    const p = await post();
+    const c = await comment(p._id);
+    const acceptable = (reason: any) =>
+      isMongoDuplicateKeyError(reason) ||
+      reason?.errorLabels?.includes?.('TransientTransactionError') ||
+      reason?.hasErrorLabel?.('TransientTransactionError');
+
+    for (let round = 0; round < 10; round++) {
+      const user = `same${round}`;
+      const results = await Promise.allSettled([
+        setPostReaction(user, p.id, 'love'),
+        setPostReaction(user, p.id, 'funny'),
+        removePostReaction(user, p.id),
+        setPostReaction(user, p.id, 'like'),
+        removePostReaction(user, p.id),
+        setPostReaction(user, p.id, 'celebrate'),
+        setCommentReaction(user, c.id, 'love'),
+        setCommentReaction(user, c.id, 'funny'),
+        removeCommentReaction(user, c.id),
+        setCommentReaction(user, c.id, 'support'),
+      ]);
+      for (const r of results) {
+        if (r.status === 'rejected') assert.ok(acceptable(r.reason), String(r.reason));
+      }
+      assert.ok((await Like.countDocuments({ user_id: user, post_id: p._id })) <= 1);
+      assert.ok((await Like.countDocuments({ user_id: user, comment_id: c._id })) <= 1);
+    }
+    await assertConsistent('post', p._id);
+    await assertConsistent('comment', c._id);
+  });
+
 }
 
 function defineStandaloneFailureScenarios() {
@@ -254,6 +318,111 @@ function defineStandaloneFailureScenarios() {
     await assertConsistent('comment', c._id);
   });
 
+  it('keeps a newer PUT when the first same-user PUT later fails its counter update', async () => {
+    const p = await post();
+    const gate = holdAndFailFirstCounterUpdate(Post);
+    const first = setPostReaction('same-put', p.id, 'love');
+    await gate.started;
+
+    await setPostReaction('same-put', p.id, 'funny');
+    gate.release();
+    await assert.rejects(first, (error) => error === gate.failure);
+
+    assert.equal((await Like.findOne({ user_id: 'same-put', post_id: p._id }).lean())?.type, 'funny');
+    await assertConsistent('post', p._id);
+  });
+
+  it('keeps PUT then DELETE consistent when the PUT counter update fails late', async () => {
+    const p = await post();
+    const gate = holdAndFailFirstCounterUpdate(Post);
+    const put = setPostReaction('put-delete', p.id, 'love');
+    await gate.started;
+
+    await removePostReaction('put-delete', p.id);
+    gate.release();
+    await assert.rejects(put, (error) => error === gate.failure);
+
+    assert.equal(await Like.countDocuments({ user_id: 'put-delete', post_id: p._id }), 0);
+    await assertConsistent('post', p._id);
+  });
+
+  it('restores a legacy post unlike when its standalone counter update fails', async () => {
+    const p = await post();
+    await setPostReaction('legacy-post', p.id, 'celebrate');
+    const failure = new Error('post counter update failed');
+    mock.method(Post as any, 'findOneAndUpdate', failingQuery(failure));
+
+    await assert.rejects(unlikePost('legacy-post', p.id), (error) => error === failure);
+    mock.restoreAll();
+    assert.equal((await Like.findOne({ user_id: 'legacy-post', post_id: p._id }).lean())?.type, 'celebrate');
+    await assertConsistent('post', p._id);
+  });
+
+  it('restores a legacy comment unlike when its standalone counter update fails', async () => {
+    const p = await post();
+    const c = await comment(p._id);
+    await setCommentReaction('legacy-comment', c.id, 'support');
+    const failure = new Error('comment counter update failed');
+    mock.method(Comment as any, 'findByIdAndUpdate', failingQuery(failure));
+
+    await assert.rejects(unlikeComment('legacy-comment', c.id), (error) => error === failure);
+    mock.restoreAll();
+    assert.equal((await Like.findOne({ user_id: 'legacy-comment', comment_id: c._id }).lean())?.type, 'support');
+    await assertConsistent('comment', c._id);
+  });
+
+  it('commutes a delayed Phase 3 PUT with legacy comment unlike', async () => {
+    const p = await post();
+    const c = await comment(p._id);
+    const gate = holdAndFailFirstCounterUpdate(Comment);
+    const first = setCommentReaction('mixed-comment', c.id, 'love');
+    await gate.started;
+
+    await setCommentReaction('mixed-comment', c.id, 'funny');
+    await unlikeComment('mixed-comment', c.id);
+    gate.release();
+    await assert.rejects(first, (error) => error === gate.failure);
+
+    assert.equal(await Like.countDocuments({ user_id: 'mixed-comment', comment_id: c._id }), 0);
+    await assertConsistent('comment', c._id);
+  });
+
+  it('keeps mixed Phase 3 and legacy comment counters correct in every counter-update order', async () => {
+    const orders = [
+      [0, 1, 2], [0, 2, 1], [1, 0, 2],
+      [1, 2, 0], [2, 0, 1], [2, 1, 0],
+    ];
+
+    for (const [round, order] of orders.entries()) {
+      const p = await post();
+      const c = await comment(p._id);
+      const target = { kind: 'comment' as const, id: c._id };
+      const counterWrites = [
+        () => applyCounterDeltas({
+          target,
+          deltas: { total: 1, byType: { love: 1 } },
+          requireActive: true,
+        }),
+        () => applyCounterDeltas({
+          target,
+          deltas: { total: 0, byType: { love: -1, funny: 1 } },
+          requireActive: true,
+        }),
+        () => Comment.findByIdAndUpdate(c.id, {
+          $inc: { like_count: -1, 'reaction_counts.funny': -1 },
+        }),
+      ];
+
+      for (const operationIndex of order!) {
+        await counterWrites[operationIndex]!();
+      }
+
+      assert.equal(await Like.countDocuments({ user_id: `mixed-order-${round}`, comment_id: c._id }), 0);
+      await assertConsistent('comment', c._id);
+      mock.restoreAll();
+    }
+  });
+
   it('keeps the original error and logs when the compensation also fails', async () => {
     const p = await post();
     await setPostReaction('u1', p.id, 'love');
@@ -267,8 +436,29 @@ function defineStandaloneFailureScenarios() {
     await assert.rejects(removePostReaction('u1', p.id), (e) => e === failure);
     assert.equal(logged.length, 1);
     assert.equal(logged[0][0], '[Reaction] Compensation failed');
-    assert.equal((logged[0][1] as any).step, 'restoreReaction');
+    assert.equal((logged[0][1] as any).step, 'restoreDeletedReaction');
     assert.equal((logged[0][1] as any).error, compensationFailure);
+  });
+
+    it('does not delete a legacy Like that a concurrent PUT already changed when the counter write fails', async () => {
+    const p = await post();
+    const failure = new Error('counter update failed');
+    mock.method(Post as any, 'findOneAndUpdate', () => ({
+      select() { return this; },
+      session() { return this; },
+      lean() { return this; },
+      then(_resolve: unknown, reject: (error: unknown) => void) {
+        // A concurrent PUT lands between the legacy insert and its counter write.
+        Like.updateOne({ user_id: 'u1', post_id: p._id }, { $set: { type: 'love' } }).then(
+          () => reject(failure),
+          reject,
+        );
+      },
+    }) as any);
+
+    await assert.rejects(likePost('u1', p.id, { forceFallback: true }), (e) => e === failure);
+    mock.restoreAll();
+    assert.equal((await Like.findOne({ user_id: 'u1' }).lean())?.type, 'love');
   });
 }
 
@@ -305,6 +495,31 @@ function defineTransactionFailureScenarios() {
     mock.restoreAll();
     assert.equal((await Like.findOne({ user_id: 'u1' }).lean())?.type, 'love');
     await assertConsistent('post', p._id);
+  });
+
+  it('rolls back a legacy post unlike when the counter update fails', async () => {
+    const p = await post();
+    await setPostReaction('tx-legacy-post', p.id, 'celebrate');
+    const failure = new Error('post counter update failed');
+    mock.method(Post as any, 'findOneAndUpdate', failingQuery(failure));
+
+    await assert.rejects(unlikePost('tx-legacy-post', p.id), (error) => error === failure);
+    mock.restoreAll();
+    assert.equal((await Like.findOne({ user_id: 'tx-legacy-post', post_id: p._id }).lean())?.type, 'celebrate');
+    await assertConsistent('post', p._id);
+  });
+
+  it('rolls back a legacy comment unlike when the counter update fails', async () => {
+    const p = await post();
+    const c = await comment(p._id);
+    await setCommentReaction('tx-legacy-comment', c.id, 'support');
+    const failure = new Error('comment counter update failed');
+    mock.method(Comment as any, 'findByIdAndUpdate', failingQuery(failure));
+
+    await assert.rejects(unlikeComment('tx-legacy-comment', c.id), (error) => error === failure);
+    mock.restoreAll();
+    assert.equal((await Like.findOne({ user_id: 'tx-legacy-comment', comment_id: c._id }).lean())?.type, 'support');
+    await assertConsistent('comment', c._id);
   });
 }
 

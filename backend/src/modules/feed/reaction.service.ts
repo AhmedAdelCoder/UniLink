@@ -9,13 +9,19 @@ import type { ReactionType } from './reaction.constants.js';
 import {
   applyCounterDeltas,
   deleteReaction,
+  findReactionsPage,
   isReactionTargetActive,
-  restoreReaction,
+  rollbackReaction,
+  restoreDeletedReaction,
   upsertReaction,
   type CounterDeltas,
   type CounterSnapshot,
   type ReactionTarget,
 } from './repositories/reaction.repository.js';
+
+import prisma from '../../config/postgres.js';
+import { decodeCursor, encodeCursor } from './cursor.js';
+import { isPostActive } from './repositories/comment.repository.js';
 
 export type ReactionResult = {
   my_reaction: ReactionType | null;
@@ -65,15 +71,62 @@ async function retryOnDuplicate<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-async function compensate(
-  step: string,
+async function compensateSetFailure(
   context: Record<string, unknown>,
-  fn: () => Promise<unknown>,
+  input: {
+    userId: string;
+    target: ReactionTarget;
+    previous: ReactionType | null;
+    revision: number;
+    type: ReactionType;
+  },
 ) {
   try {
-    await fn();
+    const rolledBack = await rollbackReaction({
+      userId: input.userId,
+      target: input.target,
+      previous: input.previous,
+      expectedRevision: input.revision,
+    });
+    if (!rolledBack) {
+      // A newer Like mutation observed this PUT, so keep its state and account for
+      // this PUT's delta in the commutative counter sequence instead of overwriting it.
+      const snapshot = await applyCounterDeltas(
+        {
+          target: input.target,
+          deltas: deltasFor(input.previous, input.type),
+          requireActive: false,
+        },
+      );
+      if (!snapshot) throw notFound(input.target.kind);
+    }
   } catch (error) {
-    console.error('[Reaction] Compensation failed', { step, ...context, error });
+    console.error('[Reaction] Compensation failed', { step: 'rollbackReaction', ...context, error });
+  }
+}
+
+async function compensateDeleteFailure(
+  context: Record<string, unknown>,
+  input: {
+    userId: string;
+    target: ReactionTarget;
+    deleted: NonNullable<Awaited<ReturnType<typeof deleteReaction>>>;
+  },
+) {
+  try {
+    const restored = await restoreDeletedReaction(input);
+    if (!restored) {
+      // A newer Like now occupies the unique key. Preserve it and include the
+      // failed delete's delta so the final counters still match the operation history.
+      const snapshot = await applyCounterDeltas({
+        target: input.target,
+        deltas: { total: -1, byType: { [input.deleted.type]: -1 } },
+        requireActive: false,
+      });
+      if (!snapshot) throw notFound(input.target.kind);
+    }
+  } catch (error) {
+    console.error('[Reaction] Compensation failed', { step: 'restoreDeletedReaction', ...context, error });
   }
 }
 
@@ -90,7 +143,7 @@ async function setReaction(
 
       const upserted = await upsertReaction({ userId, target, type }, s);
       if (!upserted) throw notFound(target.kind);
-      const { previous } = upserted;
+      const { previous, revision } = upserted;
 
       try {
         const snapshot = await applyCounterDeltas(
@@ -102,10 +155,9 @@ async function setReaction(
       } catch (error) {
         // A transaction rolls everything back by itself; standalone must undo the Like.
         if (!session) {
-          await compensate(
-            'restoreReaction',
+          await compensateSetFailure(
             { userId, target: target.kind, targetId: String(target.id) },
-            () => restoreReaction({ userId, target, previous }),
+            { userId, target, previous, revision, type },
           );
         }
         throw error;
@@ -126,7 +178,7 @@ async function removeReaction(
     const removed = await deleteReaction({ userId, target }, s);
 
     const byType: CounterDeltas['byType'] = {};
-    if (removed) byType[removed] = -1;
+    if (removed) byType[removed.type] = -1;
     const deltas: CounterDeltas = { total: removed ? -1 : 0, byType };
 
     try {
@@ -140,10 +192,9 @@ async function removeReaction(
       return toResult(null, snapshot);
     } catch (error) {
       if (!session && removed) {
-        await compensate(
-          'restoreReaction',
+        await compensateDeleteFailure(
           { userId, target: target.kind, targetId: String(target.id) },
-          () => restoreReaction({ userId, target, previous: removed }),
+          { userId, target, deleted: removed },
         );
       }
       throw error;
@@ -176,3 +227,45 @@ export const removeCommentReaction = (
   commentId: string,
   options?: TransactionOptions,
 ) => removeReaction(userId, { kind: 'comment', id: commentId }, options);
+
+
+export async function getPostReactions(
+  postId: string,
+  query: { type?: ReactionType; limit: number; cursor?: string },
+) {
+  if (!(await isPostActive(postId))) throw new AppError('Post not found', 404);
+  const after = query.cursor ? decodeCursor(query.cursor) : undefined;
+
+  const rows = await findReactionsPage({
+    postId,
+    type: query.type,
+    after,
+    limit: query.limit + 1,
+  });
+  const hasMore = rows.length > query.limit;
+  const page = hasMore ? rows.slice(0, query.limit) : rows;
+
+  const ids = [...new Set(page.map((row) => row.user_id))];
+  const users = ids.length
+    ? await prisma.user.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, fullName: true, photoUrl: true },
+      })
+    : [];
+  const byId = new Map(
+    users.map((user) => [
+      user.id,
+      { id: user.id, fullName: user.fullName, photoUrl: user.photoUrl },
+    ]),
+  );
+
+  const last = page[page.length - 1];
+  return {
+    items: page.map((row) => ({
+      user: byId.get(row.user_id) ?? null,
+      type: (row.type ?? 'like') as ReactionType,
+      created_at: row.created_at,
+    })),
+    next_cursor: hasMore && last ? encodeCursor(last) : null,
+  };
+}

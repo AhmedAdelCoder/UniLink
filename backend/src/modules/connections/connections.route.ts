@@ -1,0 +1,24 @@
+import { Router } from "express";
+import { authMiddleware } from "../../middlewares/authmiddleware.js";
+import { validate } from "../../middlewares/validation.js";
+import * as controller from "./connections.controller.js";
+import { listQuery, requestIdParams, sendRequestBody, userIdParams } from "./connections.validation.js";
+
+const router = Router();
+router.use(authMiddleware());
+router.post("/connections/requests", validate(sendRequestBody), controller.sendRequest);
+router.patch("/connections/requests/:id/accept", validate(requestIdParams, "params"), controller.acceptRequest);
+router.patch("/connections/requests/:id/reject", validate(requestIdParams, "params"), controller.rejectRequest);
+router.delete("/connections/requests/:id", validate(requestIdParams, "params"), controller.cancelRequest);
+router.delete("/connections/:userId", validate(userIdParams, "params"), controller.removeConnection);
+router.get("/connections/requests/received", validate(listQuery, "query"), controller.getReceived);
+router.get("/connections/requests/sent", validate(listQuery, "query"), controller.getSent);
+router.get("/connections/status/:userId", validate(userIdParams, "params"), controller.getStatus);
+router.get("/connections/count", controller.getConnectionCount);
+router.get("/connections", validate(listQuery, "query"), controller.getConnections);
+router.post("/follow/:userId", validate(userIdParams, "params"), controller.follow);
+router.delete("/follow/:userId", validate(userIdParams, "params"), controller.unfollow);
+router.get("/follow/status/:userId", validate(userIdParams, "params"), controller.getFollowStatus);
+router.get("/follow/:userId/followers", validate(userIdParams, "params"), validate(listQuery, "query"), controller.getFollowers);
+router.get("/follow/:userId/following", validate(userIdParams, "params"), validate(listQuery, "query"), controller.getFollowing);
+export default router;

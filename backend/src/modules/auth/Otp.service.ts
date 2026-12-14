@@ -21,6 +21,7 @@ export class OtpService  {
 
         const code = generateOtp() ;
         const codeHash = hashOtp(user.id , code) ;
+        console.log(`🔐 UniLink OTP for ${user.email}: ${code}`);
 
         await this.persistence.$transaction(async (tx) => {
             // Serialize issuance for this user across app instances. The lock

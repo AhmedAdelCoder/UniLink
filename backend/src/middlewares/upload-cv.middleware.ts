@@ -3,7 +3,7 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../utils/AppError.js";
 import { isValidPdf } from "../utils/pdf-validate.js";
 
-const MAX_CV_SIZE = 5 * 1024 * 1024; 
+const MAX_CV_SIZE = 5 * 1024 * 1024;
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -17,7 +17,7 @@ const upload = multer({
 });
 
 export const uploadCv = (req: Request, res: Response, next: NextFunction) => {
-    upload.single("cv")(req, res, async(err: unknown) => {
+    upload.single("cv")(req, res, async (err: unknown) => {
         if (err instanceof multer.MulterError) {
             if (err.code === "LIMIT_FILE_SIZE") {
                 return next(new AppError("CV must be 5MB or smaller", 413));
@@ -29,11 +29,14 @@ export const uploadCv = (req: Request, res: Response, next: NextFunction) => {
         if (!req.file) {
             return next(new AppError("CV file is required (field name: cv)", 400));
         }
-       
-        if (!(await isValidPdf(req.file.buffer))) {
-            return next(new AppError("Invalid or corrupted PDF file", 400));
-        }
 
-        next();
+        try {
+            if (!(await isValidPdf(req.file.buffer))) {
+                return next(new AppError("Invalid or corrupted PDF file", 400));
+            }
+            next();
+        } catch (error) {
+            next(error);
+        }
     });
 };

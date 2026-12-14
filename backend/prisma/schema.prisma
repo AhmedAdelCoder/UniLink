@@ -100,8 +100,8 @@ model User {
   applications          Application[]
   connectionsRequested  Connection[]    @relation("ConnectionRequester")
   connectionsReceived   Connection[]    @relation("ConnectionReceiver")
-  follows               Follow[]        @relation("StudentFollows")
-  followedBy            Follow[]        @relation("RecruiterFollowers")
+  follows               Follow[]        @relation("UserFollows")
+  followedBy            Follow[]        @relation("UserFollowedBy")
   oauthAccounts         OAuthAccount[]
   emailOtps             EmailOtp[]
 
@@ -218,9 +218,10 @@ model Connection {
   status        ConnectionStatus @default(pending)
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
+  respondedAt   DateTime?        @map("responded_at")
 
-  requester User @relation("ConnectionRequester", fields: [requesterId], references: [id])
-  receiver  User @relation("ConnectionReceiver", fields: [receiverId], references: [id])
+  requester User @relation("ConnectionRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  receiver  User @relation("ConnectionReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
 
   @@index([requesterId, status])
   @@index([receiverId, status])
@@ -232,14 +233,15 @@ model Connection {
 
 model Follow {
   id            String   @id @default(uuid()) @db.Uuid
-  studentId     String   @map("student_id") @db.Uuid
-  recruiterId   String   @map("recruiter_id") @db.Uuid
+  followerId    String   @map("follower_id") @db.Uuid
+  followingId   String   @map("following_id") @db.Uuid
   createdAt     DateTime @default(now()) @map("created_at")
 
-  student   User @relation("StudentFollows", fields: [studentId], references: [id])
-  recruiter User @relation("RecruiterFollowers", fields: [recruiterId], references: [id])
+  follower  User @relation("UserFollows", fields: [followerId], references: [id], onDelete: Cascade)
+  following User @relation("UserFollowedBy", fields: [followingId], references: [id], onDelete: Cascade)
 
-  @@unique([studentId, recruiterId])
-  @@index([recruiterId])
+  @@unique([followerId, followingId])
+  @@index([followerId])
+  @@index([followingId])
   @@map("follows")
 }

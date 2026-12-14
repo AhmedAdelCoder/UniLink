@@ -11,6 +11,8 @@ import applicationRouter from "./modules/application/application.route.js";
 import jobApplicationRouter from "./modules/application/job-application.route.js";
 import chatRoutes from "./modules/chat/routes/chat.routes.js";
 import profileRouter from "./modules/profile/profile.route.js";
+import connectionsRouter from "./modules/connections/connections.route.js";
+import peopleRouter from "./modules/people/people.route.js";
 
 const app = express();
 
@@ -48,6 +50,8 @@ app.use("/api/v1/chat", chatRoutes);
 
 // Profile Routs
 app.use("/api/v1/profile" , profileRouter);
+app.use("/api/v1/people", peopleRouter);
+app.use("/api/v1", connectionsRouter);
 
 // 404 Handler
 app.use((_req, res) => {

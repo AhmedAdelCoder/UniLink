@@ -3,8 +3,6 @@ import { UploadApiResponse } from 'cloudinary';
 import cloudinary from '../config/cloudinary.js';
 import { AppError } from '../utils/AppError.js';
 
-
-
 export const uploadImage = async (
     buffer: Buffer,
     folder: string
@@ -54,6 +52,12 @@ export const uploadImage = async (
             },
             (error, result) => {
                 if (error) {
+                    // Log the real Cloudinary reason (server-side only, never send to client)
+                    console.error("Cloudinary upload error:", {
+                        message: error.message,
+                        http_code: error.http_code,
+                        name: error.name,
+                    });
                     fail(new AppError("Failed to upload image", 502));
                     return;
                 }
@@ -103,18 +107,16 @@ export const uploadImage = async (
     });
 };
 
-
-
-export const deleteImage = async(publicId :string) : Promise<void> => {
-    const result = await cloudinary.uploader.destroy(publicId , {
-        resource_type : "image" , 
-        invalidate : true
+export const deleteImage = async (publicId: string): Promise<void> => {
+    const result = await cloudinary.uploader.destroy(publicId, {
+        resource_type: "image",
+        invalidate: true,
     });
 
-    if(result.result !== 'ok' && result.result !== 'not found') {
-        throw new AppError("Failed to delete image from Cloudinary" , 502) ;
+    if (result.result !== 'ok' && result.result !== 'not found') {
+        throw new AppError("Failed to delete image from Cloudinary", 502);
     }
-}
+};
 
 export const safeDeleteImage = async (publicId: string) => {
     try {

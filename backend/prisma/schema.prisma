@@ -106,6 +106,7 @@ model User {
   emailOtps             EmailOtp[]
 
   @@index([role])
+  @@index([createdAt])
   @@map("users")
 }
 
@@ -223,6 +224,7 @@ model Connection {
   requester User @relation("ConnectionRequester", fields: [requesterId], references: [id], onDelete: Cascade)
   receiver  User @relation("ConnectionReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
 
+  @@unique([requesterId, receiverId])
   @@index([requesterId, status])
   @@index([receiverId, status])
   @@map("connections")

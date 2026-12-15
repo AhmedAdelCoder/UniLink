@@ -19,20 +19,91 @@ const publicPersonSelect = {
 } as const;
 
 type Person = Prisma.UserGetPayload<{ select: typeof publicPersonSelect }>;
-const searchWhere = (
+
+const ACTIVE_STATUSES = [ConnectionStatus.pending, ConnectionStatus.accepted];
+
+// ------------------------------------------------------------
+// Cursor (keyset pagination)
+// ------------------------------------------------------------
+
+type Cursor = { v: string; id: string }; // v = fullName (search) أو createdAt ISO (suggestions)
+
+const encodeCursor = (c: Cursor) =>
+  Buffer.from(JSON.stringify(c)).toString("base64url");
+
+const decodeCursor = (raw: string): Cursor => {
+  try {
+    const c = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    if (typeof c?.v !== "string" || typeof c?.id !== "string") throw new Error();
+    return c;
+  } catch {
+    throw new AppError("Invalid cursor", 400);
+  }
+};
+
+// شرط "اللي بعد الـ cursor" حسب نوع الترتيب
+const cursorWhere = (isSearch: boolean, c: Cursor): Prisma.UserWhereInput => {
+  if (isSearch) {
+    // ORDER BY fullName ASC, id ASC
+    return {
+      OR: [{ fullName: { gt: c.v } }, { fullName: c.v, id: { gt: c.id } }],
+    };
+  }
+  // ORDER BY createdAt DESC, id DESC
+  const t = new Date(c.v);
+  if (Number.isNaN(t.getTime())) throw new AppError("Invalid cursor", 400);
+  return {
+    OR: [{ createdAt: { lt: t } }, { createdAt: t, id: { lt: c.id } }],
+  };
+};
+
+// ------------------------------------------------------------
+// Where builder
+// ------------------------------------------------------------
+
+const buildWhere = (
   viewerId: string,
-  q: string,
+  q?: string,
   role?: Role,
-): Prisma.UserWhereInput => ({
-  deletedAt: null,
-  id: { not: viewerId },
-  fullName: { contains: q, mode: "insensitive" },
-  ...(role ? { role } : {}),
-});
+): Prisma.UserWhereInput => {
+  const base: Prisma.UserWhereInput = {
+    deletedAt: null,
+    id: { not: viewerId },
+    ...(role ? { role } : {}),
+  };
+
+  // Search mode
+  if (q) {
+    return { ...base, fullName: { contains: q, mode: "insensitive" } };
+  }
+
+  // Suggestions mode: استبعد اللي متصل بيهم أو بينكم request
+  return {
+    ...base,
+    NOT: {
+      OR: [
+        {
+          connectionsRequested: {
+            some: { receiverId: viewerId, status: { in: ACTIVE_STATUSES } },
+          },
+        },
+        {
+          connectionsReceived: {
+            some: { requesterId: viewerId, status: { in: ACTIVE_STATUSES } },
+          },
+        },
+      ],
+    },
+  };
+};
+
+// ------------------------------------------------------------
+// Connection statuses
+// ------------------------------------------------------------
 
 const getConnectionStatuses = async (
   viewerId: string,
-  people: Person[],
+  people: Pick<Person, "id">[],
 ): Promise<Map<string, ConnectionState>> => {
   const personIds = people.map((person) => person.id);
   const relationsByPerson = new Map<string, ConnectionPairStatus>();
@@ -40,7 +111,7 @@ const getConnectionStatuses = async (
 
   const relations = await prisma.connection.findMany({
     where: {
-      status: { in: [ConnectionStatus.pending, ConnectionStatus.accepted] },
+      status: { in: ACTIVE_STATUSES },
       OR: [
         { requesterId: viewerId, receiverId: { in: personIds } },
         { receiverId: viewerId, requesterId: { in: personIds } },
@@ -65,44 +136,53 @@ const getConnectionStatuses = async (
   );
 };
 
+// ------------------------------------------------------------
+// Main
+// ------------------------------------------------------------
+
 export const searchPeople = async (
   viewerId: string,
   query: PeopleSearchQuery,
 ) => {
-  const where = searchWhere(viewerId, query.q, query.role);
+  const isSearch = Boolean(query.q);
+  const baseWhere = buildWhere(viewerId, query.q, query.role);
 
-  if (query.cursor) {
-    const cursorPerson = await prisma.user.findFirst({
-      where: { AND: [where, { id: query.cursor }] },
-      select: { id: true },
-    });
-    if (!cursorPerson) throw new AppError("Invalid cursor", 400);
-  }
+  const where: Prisma.UserWhereInput = query.cursor
+    ? { AND: [baseWhere, cursorWhere(isSearch, decodeCursor(query.cursor))] }
+    : baseWhere;
+
+  const orderBy: Prisma.UserOrderByWithRelationInput[] = isSearch
+    ? [{ fullName: "asc" }, { id: "asc" }]
+    : [{ createdAt: "desc" }, { id: "desc" }];
 
   const rows = await prisma.user.findMany({
     where,
-    orderBy: [{ fullName: "asc" }, { id: "asc" }],
+    orderBy,
     take: query.limit + 1,
-    ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
-    select: publicPersonSelect,
+    select: { ...publicPersonSelect, createdAt: true },
   });
 
   const hasMore = rows.length > query.limit;
-  const items = hasMore ? rows.slice(0, query.limit) : rows;
-  const connectionStatuses = await getConnectionStatuses(viewerId, items);
+  const page = hasMore ? rows.slice(0, query.limit) : rows;
+  const last = page.at(-1);
+
+  const nextCursor =
+    hasMore && last
+      ? encodeCursor({
+          v: isSearch ? last.fullName : last.createdAt.toISOString(),
+          id: last.id,
+        })
+      : null;
+
+  const connectionStatuses = await getConnectionStatuses(viewerId, page);
 
   return {
-    items: items.map((person) => ({
-      id: person.id,
-      fullName: person.fullName,
-      photoUrl: person.photoUrl,
-      role: person.role,
-      bio: person.bio,
-      companyName: person.companyName,
-      companyLogoUrl: person.companyLogoUrl,
+    mode: isSearch ? ("search" as const) : ("suggestions" as const),
+    items: page.map(({ createdAt, ...person }) => ({
+      ...person,
       connectionStatus: connectionStatuses.get(person.id) ?? "NONE",
     })),
-    nextCursor: hasMore ? (items.at(-1)?.id ?? null) : null,
+    nextCursor,
     hasMore,
   };
 };

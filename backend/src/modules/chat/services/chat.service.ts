@@ -22,8 +22,9 @@ import { applyPresenceVisibility, toChatDto } from "./chat.mapper.js";
 
 /**
  * Open a chat with another user, or return the existing one.
- * Rules: valid target, not yourself, target exists and is active,
- * and an accepted connection exists between the two users.
+ * Rules: valid target, not yourself, target exists and is active.
+ * No connection / follow is required: anyone can chat with anyone.
+ * (A connection only controls whether presence is visible.)
  */
 //todo=================  Check from chat ; creatre chat or return chat ===================
 
@@ -37,15 +38,13 @@ export const createOrGetChat = async (currentUserId: string, otherUserId: string
   const [otherUser] = await getUsersByIds([other]);
   if (!otherUser) throw new AppError("User not found", 404);
 
-  if (!(await areUsersConnected(me, other))) {
-    throw new AppError("You can only chat with your accepted connections", 403);
-  }
-
-  const chat = await createChat(me, other);
+  const [chat, connected] = await Promise.all([
+    createChat(me, other),
+    areUsersConnected(me, other), // used for presence visibility only
+  ]);
   if (!chat) throw new AppError("Could not create the chat", 500);
 
-  // The connection was just verified as accepted, so presence is visible here.
-  return { chat, otherUser: applyPresenceVisibility(otherUser, true) };
+  return { chat, otherUser: applyPresenceVisibility(otherUser, connected) };
 };
 
 //todo ===  Chat list for the current user: other participant, last message, unread count ====
@@ -127,24 +126,24 @@ const toMessageDto = (m: IMessage & { _id: Types.ObjectId }) => ({
 
 export type MessageDto = ReturnType<typeof toMessageDto>;
 
-/** Chat details for a participant. Reading stays allowed even when sending is not. */
+/** Chat details for a participant. */
 export const getChatDetails = async (userId: string, chatId: string) => {
   const { chat, me } = await getChatForParticipant(chatId, userId);
   const otherId = chat.user_1_id === me ? chat.user_2_id : chat.user_1_id;
 
   const [[user], connected] = await Promise.all([
     getUsersByIds([otherId]),
-    areUsersConnected(me, otherId),
+    areUsersConnected(me, otherId), // presence visibility only
   ]);
 
   return {
     chat,
-    // Presence is hidden once the connection is gone (the chat stays readable).
+    // Presence is visible only for accepted connections.
     otherUser: user
       ? applyPresenceVisibility(user, connected)
       : { id: otherId, deleted: true as const },
-    // False for removed connections and deleted users: the chat becomes read-only.
-    canSend: Boolean(user) && connected,
+    // Sending is allowed as long as the other user still exists (no connection needed).
+    canSend: Boolean(user),
   };
 };
 
@@ -211,8 +210,9 @@ export const sendMessage = async (
 
   const recipientId = chat.user_1_id === me ? chat.user_2_id : chat.user_1_id;
   const [recipient] = await getUsersByIds([recipientId]);
-  if (!recipient || !(await areUsersConnected(me, recipientId))) {
-    throw new AppError("You can only message your accepted connections", 403);
+  // Only require that the recipient still exists (not deleted). No connection needed.
+  if (!recipient) {
+    throw new AppError("This user is no longer available", 404);
   }
 
   const { message, created } = await createMessage(
